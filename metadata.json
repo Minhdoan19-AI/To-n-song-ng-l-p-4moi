@@ -1,0 +1,6 @@
+{
+  "name": "MATH WORLD – Toán Học Song Ngữ Lớp 4",
+  "description": "Website học tập và ôn luyện Toán song ngữ Việt – Anh lớp 4 theo Chương trình GDPT 2018.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

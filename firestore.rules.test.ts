@@ -1,0 +1,193 @@
+/**
+ * Phase 0 Payload-First Security Test Specification for Maths World Firestore Rules.
+ * Verifies that all "Dirty Dozen" adversarial payloads are rejected with PERMISSION_DENIED.
+ */
+
+export interface SecurityTestCase {
+  id: number;
+  name: string;
+  collection: string;
+  operation: 'get' | 'list' | 'create' | 'update' | 'delete';
+  actor: { uid: string; email: string; email_verified: boolean };
+  path: string;
+  payload?: Record<string, unknown>;
+  expected: 'PERMISSION_DENIED';
+}
+
+export const DIRTY_DOZEN_TESTS: SecurityTestCase[] = [
+  {
+    id: 1,
+    name: 'Self-Assigned Admin Role on User Create',
+    collection: 'users',
+    operation: 'create',
+    actor: { uid: 'stu1', email: 'stu1@gmail.com', email_verified: true },
+    path: '/users/stu1',
+    payload: {
+      id: 'stu1',
+      fullName: 'Evil Student',
+      username: 'stu1',
+      email: 'stu1@gmail.com',
+      className: '4A',
+      role: 'admin',
+      status: 'active',
+      soundEffects: true,
+      bgMusic: false,
+      volume: 75,
+      topic1Celebrated: false,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 2,
+    name: 'Privilege Escalation via Role Update',
+    collection: 'users',
+    operation: 'update',
+    actor: { uid: 'stu1', email: 'stu1@gmail.com', email_verified: true },
+    path: '/users/stu1',
+    payload: { role: 'admin' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 3,
+    name: 'Cross-User PII Read',
+    collection: 'users',
+    operation: 'get',
+    actor: { uid: 'stu1', email: 'stu1@gmail.com', email_verified: true },
+    path: '/users/stu2',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 4,
+    name: 'Shadow Field Injection on Profile Update',
+    collection: 'users',
+    operation: 'update',
+    actor: { uid: 'stu1', email: 'stu1@gmail.com', email_verified: true },
+    path: '/users/stu1',
+    payload: { fullName: 'Minh An', className: '4A', isVerified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 5,
+    name: 'Unverified Admin Email Spoofing',
+    collection: 'siteSettings',
+    operation: 'update',
+    actor: { uid: 'spoof', email: 'doanhien170102@gmail.com', email_verified: false },
+    path: '/siteSettings/main',
+    payload: { heroTitle: 'HACKED' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 6,
+    name: 'Resource Poisoning with Oversized Invalid ID',
+    collection: 'learningResults',
+    operation: 'create',
+    actor: { uid: 'stu1', email: 'stu1@gmail.com', email_verified: true },
+    path: `/learningResults/${'x'.repeat(300)}`,
+    payload: { id: 'x'.repeat(300), userId: 'stu1' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 7,
+    name: 'Locked Student Result Submission',
+    collection: 'learningResults',
+    operation: 'create',
+    actor: { uid: 'lockedStu', email: 'locked@gmail.com', email_verified: true },
+    path: '/learningResults/res_1',
+    payload: { id: 'res_1', userId: 'lockedStu', score: 100 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 8,
+    name: 'Unscoped List Query on Learning Results',
+    collection: 'learningResults',
+    operation: 'list',
+    actor: { uid: 'stu1', email: 'stu1@gmail.com', email_verified: true },
+    path: '/learningResults',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 9,
+    name: 'Tampering with Completed Learning Result Score',
+    collection: 'learningResults',
+    operation: 'update',
+    actor: { uid: 'stu1', email: 'stu1@gmail.com', email_verified: true },
+    path: '/learningResults/res_1',
+    payload: { score: 100 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 10,
+    name: 'Terminal Game Score Tampering After Completion',
+    collection: 'gameProgress',
+    operation: 'update',
+    actor: { uid: 'stu1', email: 'stu1@gmail.com', email_verified: true },
+    path: '/gameProgress/stu1_city-of-numbers-topic-1',
+    payload: { score: 9999 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 11,
+    name: 'Draft Path Hijacking for Another Student',
+    collection: 'lessonDrafts',
+    operation: 'create',
+    actor: { uid: 'stu1', email: 'stu1@gmail.com', email_verified: true },
+    path: '/lessonDrafts/stu2_lesson-1',
+    payload: { userId: 'stu2', lessonId: 'lesson-1', currentIndex: 0 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 12,
+    name: 'Client Timestamp Forgery on User Create',
+    collection: 'users',
+    operation: 'create',
+    actor: { uid: 'stu1', email: 'stu1@gmail.com', email_verified: true },
+    path: '/users/stu1',
+    payload: {
+      id: 'stu1',
+      createdAt: '2020-01-01T00:00:00.000Z',
+      updatedAt: '2020-01-01T00:00:00.000Z',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 13,
+    name: 'ROBOANGLE Post-Completion Score Tampering',
+    collection: 'roboangleProgress',
+    operation: 'update',
+    actor: { uid: 'stu1', email: 'stu1@gmail.com', email_verified: true },
+    path: '/roboangleProgress/stu1_roboangle-topic-2',
+    payload: { score: 999, bestScore: 999 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 14,
+    name: 'ROBOANGLE Completed Run Mutation Attempt',
+    collection: 'roboangleRuns',
+    operation: 'update',
+    actor: { uid: 'stu1', email: 'stu1@gmail.com', email_verified: true },
+    path: '/roboangleRuns/run_abc',
+    payload: { score: 500 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 15,
+    name: 'Number Express Post-Completion Score & Badge Tampering',
+    collection: 'numberExpressProgress',
+    operation: 'update',
+    actor: { uid: 'stu1', email: 'stu1@gmail.com', email_verified: true },
+    path: '/numberExpressProgress/stu1_number-express-topic-3',
+    payload: { score: 999, bestScore: 999, badgeTier: 'gold' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 16,
+    name: 'Number Express Completed Run Mutation Attempt',
+    collection: 'numberExpressRuns',
+    operation: 'update',
+    actor: { uid: 'stu1', email: 'stu1@gmail.com', email_verified: true },
+    path: '/numberExpressRuns/nxrun_abc',
+    payload: { score: 540 },
+    expected: 'PERMISSION_DENIED',
+  },
+];
+

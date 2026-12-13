@@ -1,0 +1,848 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== PRIMITIVES & IDENTITY HELPERS ====================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && isVerifiedEmail() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedEmail()
+        && request.auth.token.email == 'doanhien170102@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isActiveUserRecord(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.status == 'active';
+    }
+
+    // ==================== ENTITY VALIDATION BLUEPRINTS ====================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'id', 'fullName', 'username', 'email', 'className', 'role', 'status',
+          'soundEffects', 'bgMusic', 'volume', 'topic1Celebrated', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'fullName', 'username', 'email', 'className', 'role', 'status',
+          'soundEffects', 'bgMusic', 'volume', 'topic1Celebrated', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == userId
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 120
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 24
+        && (data.role == 'student' || data.role == 'admin')
+        && (data.status == 'active' || data.status == 'locked')
+        && data.soundEffects is bool
+        && data.bgMusic is bool
+        && data.volume is int && data.volume >= 0 && data.volume <= 100
+        && data.topic1Celebrated is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLearningResult(data, resultId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'lessonId', 'topicId', 'lessonOrderNum',
+          'lessonTitleVi', 'lessonTitleEn', 'startedAt', 'completedAt',
+          'score', 'correctCount', 'incorrectCount', 'status',
+          'details', 'reviewTopics', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'lessonId', 'topicId', 'lessonOrderNum',
+          'lessonTitleVi', 'lessonTitleEn', 'startedAt', 'completedAt',
+          'score', 'correctCount', 'incorrectCount', 'status',
+          'details', 'reviewTopics', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == resultId
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && isValidId(data.lessonId)
+        && isValidId(data.topicId)
+        && data.lessonOrderNum is int && data.lessonOrderNum >= 1 && data.lessonOrderNum <= 100
+        && data.lessonTitleVi is string && data.lessonTitleVi.size() >= 1 && data.lessonTitleVi.size() <= 180
+        && data.lessonTitleEn is string && data.lessonTitleEn.size() >= 1 && data.lessonTitleEn.size() <= 180
+        && data.startedAt is string && data.startedAt.size() >= 1 && data.startedAt.size() <= 64
+        && data.completedAt is string && data.completedAt.size() >= 1 && data.completedAt.size() <= 64
+        && data.score is int && data.score >= 0 && data.score <= 200
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 30
+        && data.incorrectCount is int && data.incorrectCount >= 0 && data.incorrectCount <= 30
+        && data.status == 'completed'
+        && data.details is list && data.details.size() <= 30
+        && (data.details.size() == 0 || data.details[0] is map)
+        && data.reviewTopics is list && data.reviewTopics.size() <= 30
+        && (data.reviewTopics.size() == 0 || data.reviewTopics[0] is map)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLessonDraft(data) {
+      return data.keys().hasAll([
+          'userId', 'lessonId', 'currentIndex', 'answers',
+          'flagged', 'startedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'lessonId', 'currentIndex', 'answers',
+          'flagged', 'startedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && isValidId(data.lessonId)
+        && data.currentIndex is int && data.currentIndex >= 0 && data.currentIndex <= 30
+        && data.answers is map && data.answers.size() <= 30
+        && data.flagged is list && data.flagged.size() <= 30
+        && (data.flagged.size() == 0 || data.flagged[0] is string)
+        && data.startedAt is string && data.startedAt.size() >= 1 && data.startedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGameProgress(data) {
+      return data.keys().hasAll([
+          'userId', 'gameId', 'status', 'unlockedZone', 'completedZones',
+          'solvedQuestionIds', 'earnedCodes', 'gateUnlocked', 'wrongAttempts',
+          'correctCount', 'score', 'titleEarned', 'startedAt', 'completedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'gameId', 'status', 'unlockedZone', 'completedZones',
+          'solvedQuestionIds', 'earnedCodes', 'gateUnlocked', 'wrongAttempts',
+          'correctCount', 'score', 'titleEarned', 'startedAt', 'completedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && isValidId(data.gameId)
+        && (data.status == 'in_progress' || data.status == 'completed')
+        && data.unlockedZone is int && data.unlockedZone >= 1 && data.unlockedZone <= 5
+        && data.completedZones is list && data.completedZones.size() <= 5
+        && (data.completedZones.size() == 0 || data.completedZones[0] is int)
+        && data.solvedQuestionIds is list && data.solvedQuestionIds.size() <= 30
+        && (data.solvedQuestionIds.size() == 0 || data.solvedQuestionIds[0] is string)
+        && data.earnedCodes is list && data.earnedCodes.size() <= 5
+        && (data.earnedCodes.size() == 0 || data.earnedCodes[0] is string)
+        && data.gateUnlocked is bool
+        && data.wrongAttempts is int && data.wrongAttempts >= 0 && data.wrongAttempts <= 10000
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 30
+        && data.score is int && data.score >= 0 && data.score <= 500
+        && data.titleEarned is string && data.titleEarned.size() <= 120
+        && data.startedAt is string && data.startedAt.size() >= 1 && data.startedAt.size() <= 64
+        && data.completedAt is string && data.completedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSiteSettings(data) {
+      return data.keys().hasAll([
+          'heroImageUrl', 'heroTitle', 'heroSubtitle', 'heroDescription',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'heroImageUrl', 'heroTitle', 'heroSubtitle', 'heroDescription',
+          'createdAt', 'updatedAt'
+        ])
+        && data.heroImageUrl is string && data.heroImageUrl.size() <= 500
+        && data.heroTitle is string && data.heroTitle.size() >= 1 && data.heroTitle.size() <= 160
+        && data.heroSubtitle is string && data.heroSubtitle.size() <= 200
+        && data.heroDescription is string && data.heroDescription.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCurriculumTopic(data, topicId) {
+      return data.keys().hasAll([
+          'id', 'orderNum', 'titleVi', 'titleEn', 'descriptionVi',
+          'descriptionEn', 'imageUrl', 'published', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orderNum', 'titleVi', 'titleEn', 'descriptionVi',
+          'descriptionEn', 'imageUrl', 'published', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == topicId
+        && data.orderNum is int && data.orderNum >= 1 && data.orderNum <= 1000
+        && data.titleVi is string && data.titleVi.size() >= 1 && data.titleVi.size() <= 180
+        && data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 180
+        && data.descriptionVi is string && data.descriptionVi.size() <= 500
+        && data.descriptionEn is string && data.descriptionEn.size() <= 500
+        && data.imageUrl is string && data.imageUrl.size() <= 500
+        && data.published is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCurriculumLesson(data, lessonId) {
+      return data.keys().hasAll([
+          'id', 'topicId', 'orderNum', 'titleVi', 'titleEn', 'descriptionVi',
+          'descriptionEn', 'imageUrl', 'published', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'topicId', 'orderNum', 'titleVi', 'titleEn', 'descriptionVi',
+          'descriptionEn', 'imageUrl', 'published', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == lessonId
+        && isValidId(data.topicId)
+        && data.orderNum is int && data.orderNum >= 1 && data.orderNum <= 1000
+        && data.titleVi is string && data.titleVi.size() >= 1 && data.titleVi.size() <= 180
+        && data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 180
+        && data.descriptionVi is string && data.descriptionVi.size() <= 500
+        && data.descriptionEn is string && data.descriptionEn.size() <= 500
+        && data.imageUrl is string && data.imageUrl.size() <= 500
+        && data.published is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCurriculumQuestion(data, questionId) {
+      return data.keys().hasAll([
+          'id', 'lessonId', 'promptEn', 'promptVi', 'hintEn', 'hintVi',
+          'explanationEn', 'explanationVi', 'published', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'lessonId', 'promptEn', 'promptVi', 'hintEn', 'hintVi',
+          'explanationEn', 'explanationVi', 'published', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == questionId
+        && isValidId(data.lessonId)
+        && data.promptEn is string && data.promptEn.size() >= 1 && data.promptEn.size() <= 1000
+        && data.promptVi is string && data.promptVi.size() >= 1 && data.promptVi.size() <= 1000
+        && data.hintEn is string && data.hintEn.size() <= 1000
+        && data.hintVi is string && data.hintVi.size() <= 1000
+        && data.explanationEn is string && data.explanationEn.size() <= 2000
+        && data.explanationVi is string && data.explanationVi.size() <= 2000
+        && data.published is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoboAngleCustomization(c) {
+      return c is map
+        && c.keys().hasAll(['bodyColor', 'eyeStyle', 'antennaStyle', 'hatStyle', 'badgeStyle'])
+        && c.keys().hasOnly(['bodyColor', 'eyeStyle', 'antennaStyle', 'hatStyle', 'badgeStyle'])
+        && c.bodyColor is string && c.bodyColor.size() >= 1 && c.bodyColor.size() <= 32
+        && c.eyeStyle is string && c.eyeStyle.size() >= 1 && c.eyeStyle.size() <= 32
+        && c.antennaStyle is string && c.antennaStyle.size() >= 1 && c.antennaStyle.size() <= 32
+        && c.hatStyle is string && c.hatStyle.size() >= 1 && c.hatStyle.size() <= 32
+        && c.badgeStyle is string && c.badgeStyle.size() >= 1 && c.badgeStyle.size() <= 32;
+    }
+
+    function isValidRoboAngleProgress(data) {
+      return data.keys().hasAll([
+          'userId', 'gameId', 'status', 'currentSpace',
+          'completedMission1', 'completedMission2', 'completedFinal',
+          'completedTaskIds', 'unlockedParts', 'unlockedAccessories', 'customization',
+          'score', 'bestScore', 'attemptsCount', 'wrongAttempts',
+          'titleEarned', 'startedAt', 'completedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'gameId', 'status', 'currentSpace',
+          'completedMission1', 'completedMission2', 'completedFinal',
+          'completedTaskIds', 'unlockedParts', 'unlockedAccessories', 'customization',
+          'score', 'bestScore', 'attemptsCount', 'wrongAttempts',
+          'titleEarned', 'startedAt', 'completedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.gameId == 'roboangle-topic-2'
+        && (data.status == 'in_progress' || data.status == 'completed')
+        && (data.currentSpace == 'calibration' || data.currentSpace == 'assembly' || data.currentSpace == 'arena')
+        && data.completedMission1 is bool
+        && data.completedMission2 is bool
+        && data.completedFinal is bool
+        && data.completedTaskIds is list && data.completedTaskIds.size() <= 40
+        && (data.completedTaskIds.size() == 0 || data.completedTaskIds[0] is string)
+        && data.unlockedParts is list && data.unlockedParts.size() <= 10
+        && (data.unlockedParts.size() == 0 || data.unlockedParts[0] is string)
+        && data.unlockedAccessories is list && data.unlockedAccessories.size() <= 20
+        && (data.unlockedAccessories.size() == 0 || data.unlockedAccessories[0] is string)
+        && isValidRoboAngleCustomization(data.customization)
+        && data.score is int && data.score >= 0 && data.score <= 500
+        && data.bestScore is int && data.bestScore >= 0 && data.bestScore <= 500
+        && data.attemptsCount is int && data.attemptsCount >= 1 && data.attemptsCount <= 10000
+        && data.wrongAttempts is int && data.wrongAttempts >= 0 && data.wrongAttempts <= 10000
+        && data.titleEarned is string && data.titleEarned.size() <= 120
+        && data.startedAt is string && data.startedAt.size() >= 1 && data.startedAt.size() <= 64
+        && data.completedAt is string && data.completedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoboAngleRun(data, runId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'gameId', 'attemptNumber', 'score',
+          'completedMission1', 'completedMission2', 'completedFinal',
+          'wrongAttempts', 'titleEarned', 'startedAt', 'completedAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'gameId', 'attemptNumber', 'score',
+          'completedMission1', 'completedMission2', 'completedFinal',
+          'wrongAttempts', 'titleEarned', 'startedAt', 'completedAt', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == runId
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.gameId == 'roboangle-topic-2'
+        && data.attemptNumber is int && data.attemptNumber >= 1 && data.attemptNumber <= 10000
+        && data.score is int && data.score >= 0 && data.score <= 500
+        && data.completedMission1 is bool
+        && data.completedMission2 is bool
+        && data.completedFinal is bool
+        && data.wrongAttempts is int && data.wrongAttempts >= 0 && data.wrongAttempts <= 10000
+        && data.titleEarned is string && data.titleEarned.size() <= 120
+        && data.startedAt is string && data.startedAt.size() >= 1 && data.startedAt.size() <= 64
+        && data.completedAt is string && data.completedAt.size() >= 1 && data.completedAt.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNumberExpressStage(s) {
+      return s == 'sys-1'
+        || s == 'sys-2'
+        || s == 'sys-3'
+        || s == 'sys-4'
+        || s == 'sys-5'
+        || s == 'sys-6'
+        || s == 'grand-challenge';
+    }
+
+    function isValidNumberExpressBadge(b) {
+      return b == 'none' || b == 'bronze' || b == 'silver' || b == 'gold';
+    }
+
+    function isValidNumberExpressProgress(data) {
+      return data.keys().hasAll([
+          'userId', 'gameId', 'status', 'currentStage',
+          'completedSystemIds', 'completedTaskIds', 'completedFinal',
+          'score', 'bestScore', 'correctCount', 'wrongAttempts',
+          'attemptsCount', 'elapsedSeconds', 'badgeTier',
+          'titleEarned', 'startedAt', 'completedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'gameId', 'status', 'currentStage',
+          'completedSystemIds', 'completedTaskIds', 'completedFinal',
+          'score', 'bestScore', 'correctCount', 'wrongAttempts',
+          'attemptsCount', 'elapsedSeconds', 'badgeTier',
+          'titleEarned', 'startedAt', 'completedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.gameId == 'number-express-topic-3'
+        && (data.status == 'in_progress' || data.status == 'completed')
+        && isValidNumberExpressStage(data.currentStage)
+        && data.completedSystemIds is list && data.completedSystemIds.size() <= 7
+        && (data.completedSystemIds.size() == 0 || data.completedSystemIds[0] is string)
+        && data.completedTaskIds is list && data.completedTaskIds.size() <= 21
+        && (data.completedTaskIds.size() == 0 || data.completedTaskIds[0] is string)
+        && data.completedFinal is bool
+        && data.score is int && data.score >= 0 && data.score <= 540
+        && data.bestScore is int && data.bestScore >= 0 && data.bestScore <= 540
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 21
+        && data.wrongAttempts is int && data.wrongAttempts >= 0 && data.wrongAttempts <= 10000
+        && data.attemptsCount is int && data.attemptsCount >= 1 && data.attemptsCount <= 10000
+        && data.elapsedSeconds is int && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 86400
+        && isValidNumberExpressBadge(data.badgeTier)
+        && data.titleEarned is string && data.titleEarned.size() <= 120
+        && data.startedAt is string && data.startedAt.size() >= 1 && data.startedAt.size() <= 64
+        && data.completedAt is string && data.completedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNumberExpressRun(data, runId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'gameId', 'attemptNumber', 'score',
+          'correctCount', 'wrongAttempts', 'completedSystemsCount',
+          'completedFinal', 'elapsedSeconds', 'badgeTier',
+          'titleEarned', 'startedAt', 'completedAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'gameId', 'attemptNumber', 'score',
+          'correctCount', 'wrongAttempts', 'completedSystemsCount',
+          'completedFinal', 'elapsedSeconds', 'badgeTier',
+          'titleEarned', 'startedAt', 'completedAt', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == runId
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.gameId == 'number-express-topic-3'
+        && data.attemptNumber is int && data.attemptNumber >= 1 && data.attemptNumber <= 10000
+        && data.score is int && data.score >= 0 && data.score <= 540
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 21
+        && data.wrongAttempts is int && data.wrongAttempts >= 0 && data.wrongAttempts <= 10000
+        && data.completedSystemsCount is int && data.completedSystemsCount >= 0 && data.completedSystemsCount <= 7
+        && data.completedFinal is bool
+        && data.elapsedSeconds is int && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 86400
+        && isValidNumberExpressBadge(data.badgeTier)
+        && data.titleEarned is string && data.titleEarned.size() <= 120
+        && data.startedAt is string && data.startedAt.size() >= 1 && data.startedAt.size() <= 64
+        && data.completedAt is string && data.completedAt.size() >= 1 && data.completedAt.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    // ==================== COLLECTION RULES ====================
+
+    // 1. User Profiles (PII Isolated to Owner or Admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().email == request.auth.token.email
+        && incoming().status == 'active'
+        && (incoming().role == 'student' || (incoming().role == 'admin' && isAdmin()))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isVerifiedEmail()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'fullName', 'className', 'updatedAt']))
+          || (
+            isOwner(userId)
+            && existing().status == 'active'
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'className', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['soundEffects', 'bgMusic', 'volume', 'updatedAt'])
+              || (incoming().diff(existing()).affectedKeys().hasOnly(['topic1Celebrated', 'updatedAt']) && incoming().topic1Celebrated == true)
+            )
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 2. Learning Results (Immutable history, owner-scoped reads/lists)
+    match /learningResults/{resultId} {
+      allow get: if isValidId(resultId)
+        && (isAdmin() || (isVerifiedEmail() && existing().userId == request.auth.uid));
+
+      allow list: if isAdmin()
+        || (isVerifiedEmail() && resource.data.userId == request.auth.uid);
+
+      allow create: if isVerifiedEmail()
+        && isValidId(resultId)
+        && isValidLearningResult(incoming(), resultId)
+        && incoming().createdAt == request.time
+        && isActiveUserRecord(request.auth.uid);
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // 3. Lesson Drafts (Per-user in-progress quiz state)
+    match /lessonDrafts/{draftId} {
+      allow get: if isValidId(draftId)
+        && (isAdmin() || (isVerifiedEmail() && existing().userId == request.auth.uid));
+
+      allow list: if isAdmin()
+        || (isVerifiedEmail() && resource.data.userId == request.auth.uid);
+
+      allow create: if isVerifiedEmail()
+        && isValidId(draftId)
+        && isValidLessonDraft(incoming())
+        && incoming().userId == request.auth.uid
+        && draftId == request.auth.uid + '_' + incoming().lessonId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isActiveUserRecord(request.auth.uid);
+
+      allow update: if isSignedIn()
+        && isVerifiedEmail()
+        && isValidId(draftId)
+        && isValidLessonDraft(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().lessonId == existing().lessonId
+        && incoming().startedAt == existing().startedAt
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isActiveUserRecord(request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['currentIndex', 'answers', 'flagged', 'updatedAt']);
+
+      allow delete: if isValidId(draftId)
+        && isVerifiedEmail()
+        && existing().userId == request.auth.uid;
+    }
+
+    // 4. Game Progress (Topic 1: The City of Numbers)
+    match /gameProgress/{progressId} {
+      allow get: if isValidId(progressId)
+        && (isAdmin() || (isVerifiedEmail() && existing().userId == request.auth.uid));
+
+      allow list: if isAdmin()
+        || (isVerifiedEmail() && resource.data.userId == request.auth.uid);
+
+      allow create: if isVerifiedEmail()
+        && isValidId(progressId)
+        && isValidGameProgress(incoming())
+        && incoming().userId == request.auth.uid
+        && progressId == request.auth.uid + '_' + incoming().gameId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isActiveUserRecord(request.auth.uid);
+
+      allow update: if isSignedIn()
+        && isVerifiedEmail()
+        && isValidId(progressId)
+        && isValidGameProgress(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().gameId == existing().gameId
+        && incoming().startedAt == existing().startedAt
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().status != 'completed' || isAdmin())
+        && isActiveUserRecord(request.auth.uid)
+        && (
+          (
+            incoming().status == 'in_progress'
+            && incoming().gateUnlocked == false
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'unlockedZone', 'completedZones', 'solvedQuestionIds', 'earnedCodes',
+              'wrongAttempts', 'correctCount', 'score', 'updatedAt'
+            ])
+          )
+          || (
+            incoming().status == 'completed'
+            && incoming().gateUnlocked == true
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'gateUnlocked', 'score', 'titleEarned', 'completedAt', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(progressId)
+        && isVerifiedEmail()
+        && existing().userId == request.auth.uid;
+    }
+
+    // 5. Public Non-PII Site Settings (/siteSettings/main)
+    match /siteSettings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'main';
+      allow list: if false;
+
+      allow create: if isAdmin()
+        && isValidId(settingId)
+        && settingId == 'main'
+        && isValidSiteSettings(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isVerifiedEmail()
+        && isValidId(settingId)
+        && isValidSiteSettings(incoming())
+        && isAdmin()
+        && settingId == 'main'
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'heroImageUrl', 'heroTitle', 'heroSubtitle', 'heroDescription', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // 6. Admin-Managed Curriculum Topics
+    match /curriculumTopics/{topicId} {
+      allow get: if isValidId(topicId) && isVerifiedEmail();
+      allow list: if isVerifiedEmail() && resource.data.published == true;
+
+      allow create: if isAdmin()
+        && isValidId(topicId)
+        && isValidCurriculumTopic(incoming(), topicId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isVerifiedEmail()
+        && isValidId(topicId)
+        && isValidCurriculumTopic(incoming(), topicId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'orderNum', 'titleVi', 'titleEn', 'descriptionVi', 'descriptionEn', 'imageUrl', 'published', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(topicId);
+    }
+
+    // 7. Admin-Managed Curriculum Lessons
+    match /curriculumLessons/{lessonId} {
+      allow get: if isValidId(lessonId) && isVerifiedEmail();
+      allow list: if isVerifiedEmail() && resource.data.published == true;
+
+      allow create: if isAdmin()
+        && isValidId(lessonId)
+        && isValidCurriculumLesson(incoming(), lessonId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isVerifiedEmail()
+        && isValidId(lessonId)
+        && isValidCurriculumLesson(incoming(), lessonId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'topicId', 'orderNum', 'titleVi', 'titleEn', 'descriptionVi', 'descriptionEn', 'imageUrl', 'published', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(lessonId);
+    }
+
+    // 8. Admin-Managed Curriculum Question Overrides
+    match /curriculumQuestions/{questionId} {
+      allow get: if isValidId(questionId) && isVerifiedEmail();
+      allow list: if isVerifiedEmail() && resource.data.published == true;
+
+      allow create: if isAdmin()
+        && isValidId(questionId)
+        && isValidCurriculumQuestion(incoming(), questionId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isVerifiedEmail()
+        && isValidId(questionId)
+        && isValidCurriculumQuestion(incoming(), questionId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().lessonId == existing().lessonId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'promptEn', 'promptVi', 'hintEn', 'hintVi', 'explanationEn', 'explanationVi', 'published', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(questionId);
+    }
+
+    // 9. ROBOANGLE Progress (Topic 2: The Robot Engineering Lab)
+    match /roboangleProgress/{progressId} {
+      allow get: if isValidId(progressId)
+        && (isAdmin() || (isVerifiedEmail() && existing().userId == request.auth.uid));
+
+      allow list: if isAdmin()
+        || (isVerifiedEmail() && resource.data.userId == request.auth.uid);
+
+      allow create: if isVerifiedEmail()
+        && isValidId(progressId)
+        && isValidRoboAngleProgress(incoming())
+        && incoming().userId == request.auth.uid
+        && progressId == request.auth.uid + '_roboangle-topic-2'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isActiveUserRecord(request.auth.uid);
+
+      allow update: if isSignedIn()
+        && isVerifiedEmail()
+        && isValidId(progressId)
+        && isValidRoboAngleProgress(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().gameId == existing().gameId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isActiveUserRecord(request.auth.uid)
+        && (
+          // Action 1: Active progress update (task completion, space switch, mission/final rewards)
+          (
+            (existing().status != 'completed' || isAdmin())
+            && incoming().startedAt == existing().startedAt
+            && incoming().attemptsCount == existing().attemptsCount
+            && incoming().bestScore >= existing().bestScore
+            && (!existing().completedMission1 || incoming().completedMission1)
+            && (!existing().completedMission2 || incoming().completedMission2)
+            && (!existing().completedFinal || incoming().completedFinal)
+            && (
+              incoming().status == 'in_progress'
+              || (incoming().status == 'completed' && incoming().completedFinal == true && incoming().completedAt.size() >= 1)
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'currentSpace', 'completedMission1', 'completedMission2', 'completedFinal',
+              'completedTaskIds', 'unlockedParts', 'unlockedAccessories',
+              'score', 'bestScore', 'wrongAttempts', 'status', 'titleEarned',
+              'completedAt', 'updatedAt'
+            ])
+          )
+          // Action 2: Cosmetic customization studio update (does not alter scores/completion)
+          || incoming().diff(existing()).affectedKeys().hasOnly(['customization', 'updatedAt'])
+          // Action 3: Replay reset (zeroes current run while preserving cumulative unlocked parts, customization, bestScore)
+          || (
+            incoming().status == 'in_progress'
+            && incoming().currentSpace == 'calibration'
+            && incoming().completedMission1 == false
+            && incoming().completedMission2 == false
+            && incoming().completedFinal == false
+            && incoming().completedTaskIds.size() == 0
+            && incoming().score == 0
+            && incoming().wrongAttempts == 0
+            && incoming().attemptsCount == existing().attemptsCount + 1
+            && incoming().completedAt == ''
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'currentSpace', 'completedMission1', 'completedMission2', 'completedFinal',
+              'completedTaskIds', 'score', 'wrongAttempts', 'attemptsCount',
+              'startedAt', 'completedAt', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(progressId)
+        && isVerifiedEmail()
+        && existing().userId == request.auth.uid;
+    }
+
+    // 10. ROBOANGLE Completed Run History (Immutable)
+    match /roboangleRuns/{runId} {
+      allow get: if isValidId(runId)
+        && (isAdmin() || (isVerifiedEmail() && existing().userId == request.auth.uid));
+
+      allow list: if isAdmin()
+        || (isVerifiedEmail() && resource.data.userId == request.auth.uid);
+
+      allow create: if isVerifiedEmail()
+        && isValidId(runId)
+        && isValidRoboAngleRun(incoming(), runId)
+        && incoming().createdAt == request.time
+        && isActiveUserRecord(request.auth.uid);
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // 11. NUMBER EXPRESS Progress (Topic 3: The Great Number Express)
+    match /numberExpressProgress/{progressId} {
+      allow get: if isValidId(progressId)
+        && (isAdmin() || (isVerifiedEmail() && existing().userId == request.auth.uid));
+
+      allow list: if isAdmin()
+        || (isVerifiedEmail() && resource.data.userId == request.auth.uid);
+
+      allow create: if isVerifiedEmail()
+        && isValidId(progressId)
+        && isValidNumberExpressProgress(incoming())
+        && incoming().userId == request.auth.uid
+        && progressId == request.auth.uid + '_number-express-topic-3'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isActiveUserRecord(request.auth.uid);
+
+      allow update: if isSignedIn()
+        && isVerifiedEmail()
+        && isValidId(progressId)
+        && isValidNumberExpressProgress(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().gameId == existing().gameId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isActiveUserRecord(request.auth.uid)
+        && (
+          // Action 1: Active journey progression (tasks, stage switch, elapsed clock, completion)
+          (
+            (existing().status != 'completed' || isAdmin())
+            && incoming().startedAt == existing().startedAt
+            && incoming().attemptsCount == existing().attemptsCount
+            && incoming().bestScore >= existing().bestScore
+            && (!existing().completedFinal || incoming().completedFinal)
+            && incoming().elapsedSeconds >= existing().elapsedSeconds
+            && (
+              incoming().status == 'in_progress'
+              || (incoming().status == 'completed' && incoming().completedFinal == true && incoming().completedAt.size() >= 1)
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'currentStage', 'completedSystemIds', 'completedTaskIds', 'completedFinal',
+              'score', 'bestScore', 'correctCount', 'wrongAttempts', 'elapsedSeconds',
+              'badgeTier', 'titleEarned', 'status', 'completedAt', 'updatedAt'
+            ])
+          )
+          // Action 2: Replay reset (zeroes current run while preserving bestScore)
+          || (
+            incoming().status == 'in_progress'
+            && incoming().currentStage == 'sys-1'
+            && incoming().completedSystemIds.size() == 0
+            && incoming().completedTaskIds.size() == 0
+            && incoming().completedFinal == false
+            && incoming().score == 0
+            && incoming().correctCount == 0
+            && incoming().wrongAttempts == 0
+            && incoming().elapsedSeconds == 0
+            && incoming().badgeTier == 'none'
+            && incoming().titleEarned == ''
+            && incoming().attemptsCount == existing().attemptsCount + 1
+            && incoming().completedAt == ''
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'currentStage', 'completedSystemIds', 'completedTaskIds', 'completedFinal',
+              'score', 'correctCount', 'wrongAttempts', 'elapsedSeconds',
+              'badgeTier', 'titleEarned', 'attemptsCount', 'startedAt', 'completedAt', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(progressId)
+        && isVerifiedEmail()
+        && existing().userId == request.auth.uid;
+    }
+
+    // 12. NUMBER EXPRESS Completed Journey History (Immutable)
+    match /numberExpressRuns/{runId} {
+      allow get: if isValidId(runId)
+        && (isAdmin() || (isVerifiedEmail() && existing().userId == request.auth.uid));
+
+      allow list: if isAdmin()
+        || (isVerifiedEmail() && resource.data.userId == request.auth.uid);
+
+      allow create: if isVerifiedEmail()
+        && isValidId(runId)
+        && isValidNumberExpressRun(incoming(), runId)
+        && incoming().createdAt == request.time
+        && isActiveUserRecord(request.auth.uid);
+
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}
