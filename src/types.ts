@@ -6,6 +6,7 @@ export interface UserProfile {
   id: string;
   fullName: string;
   username: string;
+  usernameNormalized?: string;
   className: string;
   role: UserRole;
   status: UserStatus;

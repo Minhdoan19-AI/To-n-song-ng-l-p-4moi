@@ -110,14 +110,29 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
 
   try {
     const decoded = await adminAuth.verifyIdToken(match[1].trim());
-    if (decoded.email_verified !== true) {
-      res.status(403).json({ error: 'Verified email required' });
+    const signInProvider = decoded.firebase?.sign_in_provider || '';
+    const email = (decoded.email || '').trim().toLowerCase();
+
+    const isVerifiedGoogleAdmin =
+      signInProvider === 'google.com' &&
+      decoded.email_verified === true &&
+      email === DESIGNATED_ADMIN_EMAIL;
+
+    const isStudentPasswordAccount =
+      signInProvider === 'password' &&
+      /^[a-z0-9_]{5,20}@students\.mathsworld\.app$/.test(email) &&
+      email !== DESIGNATED_ADMIN_EMAIL;
+
+    const isVerifiedGoogleUser = decoded.email_verified === true;
+
+    if (!isVerifiedGoogleAdmin && !isStudentPasswordAccount && !isVerifiedGoogleUser) {
+      res.status(403).json({ error: 'Authenticated account required' });
       return;
     }
-    const email = (decoded.email || '').trim().toLowerCase();
+
     req.authUid = decoded.uid;
     req.authEmail = email;
-    req.isAdmin = email === DESIGNATED_ADMIN_EMAIL;
+    req.isAdmin = isVerifiedGoogleAdmin;
     next();
   } catch {
     res.status(401).json({ error: 'Invalid or expired authentication token' });

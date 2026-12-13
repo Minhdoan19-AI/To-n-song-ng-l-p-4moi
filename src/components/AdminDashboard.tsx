@@ -13,6 +13,7 @@ import {
   Plus,
   CheckCircle2,
   Eye,
+  KeyRound,
   X,
 } from 'lucide-react';
 import { api } from '../services/api.ts';
@@ -57,6 +58,7 @@ export function AdminDashboard({
     student: UserProfile;
     history: LearningResultRecord[];
   } | null>(null);
+  const [passwordHelpStudent, setPasswordHelpStudent] = useState<any | null>(null);
 
   // Banner state
   const [heroTitle, setHeroTitle] = useState(siteSettings.heroTitle);
@@ -472,7 +474,9 @@ export function AdminDashboard({
                     setSearchQuery(e.target.value);
                     loadStudents(e.target.value);
                   }}
-                  placeholder={lang === 'vi' ? 'Tìm tên, username, lớp...' : 'Search student...'}
+                  placeholder={
+                    lang === 'vi' ? 'Tìm @username, họ tên, lớp...' : 'Search @username, name, class...'
+                  }
                   className="pl-9 pr-4 py-2 rounded-xl border border-slate-300 text-sm"
                 />
               </div>
@@ -532,6 +536,14 @@ export function AdminDashboard({
                         >
                           <Eye className="w-3.5 h-3.5" />
                           <span>{lang === 'vi' ? 'Kết quả' : 'Results'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPasswordHelpStudent(st)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-800 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>{lang === 'vi' ? 'Hỗ trợ MK' : 'Password'}</span>
                         </button>
                         <button
                           type="button"
@@ -858,6 +870,65 @@ export function AdminDashboard({
                 </tbody>
               </table>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Student Password Support Info */}
+      {passwordHelpStudent && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-lg bg-white rounded-3xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-5 h-5 text-amber-600" />
+                <h3 className="font-display text-lg font-bold text-slate-900">
+                  {lang === 'vi' ? 'Hỗ trợ mật khẩu học sinh' : 'Student Password Support'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPasswordHelpStudent(null)}
+                className="p-2 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+              <div>
+                <span className="text-slate-500">{lang === 'vi' ? 'Học sinh:' : 'Student:'}</span>{' '}
+                <span className="font-bold text-slate-900">{passwordHelpStudent.fullName}</span> (
+                {passwordHelpStudent.className})
+              </div>
+              <div>
+                <span className="text-slate-500">Username:</span>{' '}
+                <span className="font-math font-bold text-sky-700">@{passwordHelpStudent.username}</span>
+              </div>
+              <div>
+                <span className="text-slate-500">UID:</span>{' '}
+                <span className="font-math text-slate-700">{passwordHelpStudent.id}</span>
+              </div>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-950 text-xs leading-relaxed space-y-1.5">
+              <p className="font-bold">
+                {lang === 'vi'
+                  ? 'Lưu ý gói miễn phí (Starter Tier):'
+                  : 'Free Starter Tier Note:'}
+              </p>
+              <p>
+                {lang === 'vi'
+                  ? 'Mật khẩu của học sinh được mã hóa trực tiếp bởi Firebase Authentication và hệ thống không lưu mật khẩu gốc. Khi học sinh còn nhớ mật khẩu cũ, các em có thể tự đổi trong mục "Tài khoản của tôi". Nếu học sinh quên mật khẩu hoàn toàn trên gói miễn phí, Admin có thể khóa tài khoản cũ này và hướng dẫn học sinh tạo tài khoản mới (hoặc nâng cấp gói Firebase + IAM nếu muốn đặt lại mật khẩu trực tiếp trên web).'
+                  : 'Passwords are hashed by Firebase Authentication. Logged-in students can update their own password in My Account. Direct admin password override requires upgrading Firebase IAM.'}
+              </p>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setPasswordHelpStudent(null)}
+                className="px-4 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold cursor-pointer"
+              >
+                {lang === 'vi' ? 'Đã hiểu' : 'Close'}
+              </button>
+            </div>
           </div>
         </div>
       )}

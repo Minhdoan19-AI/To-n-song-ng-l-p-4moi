@@ -23,12 +23,27 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isStudentPasswordAccount() {
+      return isSignedIn()
+        && ('firebase' in request.auth.token)
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.matches('^[a-z0-9_]{5,20}@students\\.mathsworld\\.app$');
+    }
+
+    function isAuthenticatedAccount() {
+      return isVerifiedEmail() || isStudentPasswordAccount();
+    }
+
     function isOwner(userId) {
-      return isSignedIn() && isVerifiedEmail() && request.auth.uid == userId;
+      return isAuthenticatedAccount() && request.auth.uid == userId;
     }
 
     function isAdmin() {
       return isVerifiedEmail()
+        && ('firebase' in request.auth.token)
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
         && request.auth.token.email == 'doanhien170102@gmail.com';
     }
 
@@ -37,6 +52,20 @@ service cloud.firestore {
         && id.size() >= 1
         && id.size() <= 128
         && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsernameKey(key) {
+      return key is string
+        && key.size() >= 5
+        && key.size() <= 20
+        && key.matches('^[a-z0-9_]{5,20}$');
+    }
+
+    function isValidUsernameDisplay(name) {
+      return name is string
+        && name.size() >= 5
+        && name.size() <= 20
+        && name.matches('^[a-zA-Z0-9_]{5,20}$');
     }
 
     function isActiveUserRecord(uid) {
@@ -51,14 +80,15 @@ service cloud.firestore {
           'soundEffects', 'bgMusic', 'volume', 'topic1Celebrated', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'fullName', 'username', 'email', 'className', 'role', 'status',
+          'id', 'fullName', 'username', 'usernameNormalized', 'email', 'className', 'role', 'status',
           'soundEffects', 'bgMusic', 'volume', 'topic1Celebrated', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.id == userId
         && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80
         && data.username is string && data.username.size() >= 3 && data.username.size() <= 120
-        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && (!('usernameNormalized' in data) || isValidUsernameKey(data.usernameNormalized))
+        && data.email is string && data.email.size() <= 160
         && data.className is string && data.className.size() >= 1 && data.className.size() <= 24
         && (data.role == 'student' || data.role == 'admin')
         && (data.status == 'active' || data.status == 'locked')
@@ -68,6 +98,18 @@ service cloud.firestore {
         && data.topic1Celebrated is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameReservation(data, usernameKey) {
+      return data.keys().hasAll(['uid', 'usernameNormalized', 'usernameDisplay', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'usernameNormalized', 'usernameDisplay', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidUsernameKey(data.usernameNormalized)
+        && data.usernameNormalized == usernameKey
+        && isValidUsernameDisplay(data.usernameDisplay)
+        && data.usernameDisplay.lower() == usernameKey
+        && data.createdAt is timestamp;
     }
 
     function isValidLearningResult(data, resultId) {
@@ -417,18 +459,38 @@ service cloud.firestore {
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
-        && incoming().email == request.auth.token.email
         && incoming().status == 'active'
-        && (incoming().role == 'student' || (incoming().role == 'admin' && isAdmin()))
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().role == 'admin'
+            && isAdmin()
+            && incoming().email == request.auth.token.email
+            && incoming().email.size() >= 5
+          )
+          || (
+            incoming().role == 'student'
+            && incoming().email == ''
+            && isValidUsernameDisplay(incoming().username)
+            && ('usernameNormalized' in incoming())
+            && isValidUsernameKey(incoming().usernameNormalized)
+            && incoming().username.lower() == incoming().usernameNormalized
+            && request.auth.token.email == (incoming().usernameNormalized + '@students.mathsworld.app')
+            && getAfter(/databases/$(database)/documents/usernames/$(incoming().usernameNormalized)).data.uid == userId
+          )
+        );
 
-      allow update: if isSignedIn()
-        && isVerifiedEmail()
+      allow update: if isAuthenticatedAccount()
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().id == existing().id
         && incoming().email == existing().email
+        && incoming().username == existing().username
+        && (
+          (!('usernameNormalized' in existing()) && !('usernameNormalized' in incoming()))
+          || (('usernameNormalized' in existing()) && ('usernameNormalized' in incoming()) && incoming().usernameNormalized == existing().usernameNormalized)
+        )
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
@@ -449,15 +511,32 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // 1b. Username Uniqueness Reservations (Atomic Case-Insensitive Guard)
+    match /usernames/{usernameKey} {
+      allow get: if isValidUsernameKey(usernameKey)
+        && (isAdmin() || (isAuthenticatedAccount() && existing().uid == request.auth.uid));
+      allow list: if isAdmin();
+
+      allow create: if isAuthenticatedAccount()
+        && isValidUsernameKey(usernameKey)
+        && isValidUsernameReservation(incoming(), usernameKey)
+        && request.auth.token.email == (usernameKey + '@students.mathsworld.app')
+        && incoming().createdAt == request.time
+        && !exists(/databases/$(database)/documents/usernames/$(usernameKey));
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidUsernameKey(usernameKey);
+    }
+
     // 2. Learning Results (Immutable history, owner-scoped reads/lists)
     match /learningResults/{resultId} {
       allow get: if isValidId(resultId)
-        && (isAdmin() || (isVerifiedEmail() && existing().userId == request.auth.uid));
+        && (isAdmin() || (isAuthenticatedAccount() && existing().userId == request.auth.uid));
 
       allow list: if isAdmin()
-        || (isVerifiedEmail() && resource.data.userId == request.auth.uid);
+        || (isAuthenticatedAccount() && resource.data.userId == request.auth.uid);
 
-      allow create: if isVerifiedEmail()
+      allow create: if isAuthenticatedAccount()
         && isValidId(resultId)
         && isValidLearningResult(incoming(), resultId)
         && incoming().createdAt == request.time
@@ -470,12 +549,12 @@ service cloud.firestore {
     // 3. Lesson Drafts (Per-user in-progress quiz state)
     match /lessonDrafts/{draftId} {
       allow get: if isValidId(draftId)
-        && (isAdmin() || (isVerifiedEmail() && existing().userId == request.auth.uid));
+        && (isAdmin() || (isAuthenticatedAccount() && existing().userId == request.auth.uid));
 
       allow list: if isAdmin()
-        || (isVerifiedEmail() && resource.data.userId == request.auth.uid);
+        || (isAuthenticatedAccount() && resource.data.userId == request.auth.uid);
 
-      allow create: if isVerifiedEmail()
+      allow create: if isAuthenticatedAccount()
         && isValidId(draftId)
         && isValidLessonDraft(incoming())
         && incoming().userId == request.auth.uid
@@ -484,8 +563,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && isActiveUserRecord(request.auth.uid);
 
-      allow update: if isSignedIn()
-        && isVerifiedEmail()
+      allow update: if isAuthenticatedAccount()
         && isValidId(draftId)
         && isValidLessonDraft(incoming())
         && existing().userId == request.auth.uid
@@ -498,19 +576,19 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['currentIndex', 'answers', 'flagged', 'updatedAt']);
 
       allow delete: if isValidId(draftId)
-        && isVerifiedEmail()
+        && isAuthenticatedAccount()
         && existing().userId == request.auth.uid;
     }
 
     // 4. Game Progress (Topic 1: The City of Numbers)
     match /gameProgress/{progressId} {
       allow get: if isValidId(progressId)
-        && (isAdmin() || (isVerifiedEmail() && existing().userId == request.auth.uid));
+        && (isAdmin() || (isAuthenticatedAccount() && existing().userId == request.auth.uid));
 
       allow list: if isAdmin()
-        || (isVerifiedEmail() && resource.data.userId == request.auth.uid);
+        || (isAuthenticatedAccount() && resource.data.userId == request.auth.uid);
 
-      allow create: if isVerifiedEmail()
+      allow create: if isAuthenticatedAccount()
         && isValidId(progressId)
         && isValidGameProgress(incoming())
         && incoming().userId == request.auth.uid
@@ -519,8 +597,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && isActiveUserRecord(request.auth.uid);
 
-      allow update: if isSignedIn()
-        && isVerifiedEmail()
+      allow update: if isAuthenticatedAccount()
         && isValidId(progressId)
         && isValidGameProgress(incoming())
         && existing().userId == request.auth.uid
@@ -550,7 +627,7 @@ service cloud.firestore {
         );
 
       allow delete: if isValidId(progressId)
-        && isVerifiedEmail()
+        && isAuthenticatedAccount()
         && existing().userId == request.auth.uid;
     }
 
@@ -566,8 +643,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isSignedIn()
-        && isVerifiedEmail()
+      allow update: if isAuthenticatedAccount()
         && isValidId(settingId)
         && isValidSiteSettings(incoming())
         && isAdmin()
@@ -583,8 +659,8 @@ service cloud.firestore {
 
     // 6. Admin-Managed Curriculum Topics
     match /curriculumTopics/{topicId} {
-      allow get: if isValidId(topicId) && isVerifiedEmail();
-      allow list: if isVerifiedEmail() && resource.data.published == true;
+      allow get: if isValidId(topicId) && isAuthenticatedAccount();
+      allow list: if isAuthenticatedAccount() && resource.data.published == true;
 
       allow create: if isAdmin()
         && isValidId(topicId)
@@ -592,8 +668,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isSignedIn()
-        && isVerifiedEmail()
+      allow update: if isAuthenticatedAccount()
         && isValidId(topicId)
         && isValidCurriculumTopic(incoming(), topicId)
         && isAdmin()
@@ -609,8 +684,8 @@ service cloud.firestore {
 
     // 7. Admin-Managed Curriculum Lessons
     match /curriculumLessons/{lessonId} {
-      allow get: if isValidId(lessonId) && isVerifiedEmail();
-      allow list: if isVerifiedEmail() && resource.data.published == true;
+      allow get: if isValidId(lessonId) && isAuthenticatedAccount();
+      allow list: if isAuthenticatedAccount() && resource.data.published == true;
 
       allow create: if isAdmin()
         && isValidId(lessonId)
@@ -618,8 +693,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isSignedIn()
-        && isVerifiedEmail()
+      allow update: if isAuthenticatedAccount()
         && isValidId(lessonId)
         && isValidCurriculumLesson(incoming(), lessonId)
         && isAdmin()
@@ -635,8 +709,8 @@ service cloud.firestore {
 
     // 8. Admin-Managed Curriculum Question Overrides
     match /curriculumQuestions/{questionId} {
-      allow get: if isValidId(questionId) && isVerifiedEmail();
-      allow list: if isVerifiedEmail() && resource.data.published == true;
+      allow get: if isValidId(questionId) && isAuthenticatedAccount();
+      allow list: if isAuthenticatedAccount() && resource.data.published == true;
 
       allow create: if isAdmin()
         && isValidId(questionId)
@@ -644,8 +718,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isSignedIn()
-        && isVerifiedEmail()
+      allow update: if isAuthenticatedAccount()
         && isValidId(questionId)
         && isValidCurriculumQuestion(incoming(), questionId)
         && isAdmin()
@@ -663,12 +736,12 @@ service cloud.firestore {
     // 9. ROBOANGLE Progress (Topic 2: The Robot Engineering Lab)
     match /roboangleProgress/{progressId} {
       allow get: if isValidId(progressId)
-        && (isAdmin() || (isVerifiedEmail() && existing().userId == request.auth.uid));
+        && (isAdmin() || (isAuthenticatedAccount() && existing().userId == request.auth.uid));
 
       allow list: if isAdmin()
-        || (isVerifiedEmail() && resource.data.userId == request.auth.uid);
+        || (isAuthenticatedAccount() && resource.data.userId == request.auth.uid);
 
-      allow create: if isVerifiedEmail()
+      allow create: if isAuthenticatedAccount()
         && isValidId(progressId)
         && isValidRoboAngleProgress(incoming())
         && incoming().userId == request.auth.uid
@@ -677,8 +750,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && isActiveUserRecord(request.auth.uid);
 
-      allow update: if isSignedIn()
-        && isVerifiedEmail()
+      allow update: if isAuthenticatedAccount()
         && isValidId(progressId)
         && isValidRoboAngleProgress(incoming())
         && existing().userId == request.auth.uid
@@ -731,19 +803,19 @@ service cloud.firestore {
         );
 
       allow delete: if isValidId(progressId)
-        && isVerifiedEmail()
+        && isAuthenticatedAccount()
         && existing().userId == request.auth.uid;
     }
 
     // 10. ROBOANGLE Completed Run History (Immutable)
     match /roboangleRuns/{runId} {
       allow get: if isValidId(runId)
-        && (isAdmin() || (isVerifiedEmail() && existing().userId == request.auth.uid));
+        && (isAdmin() || (isAuthenticatedAccount() && existing().userId == request.auth.uid));
 
       allow list: if isAdmin()
-        || (isVerifiedEmail() && resource.data.userId == request.auth.uid);
+        || (isAuthenticatedAccount() && resource.data.userId == request.auth.uid);
 
-      allow create: if isVerifiedEmail()
+      allow create: if isAuthenticatedAccount()
         && isValidId(runId)
         && isValidRoboAngleRun(incoming(), runId)
         && incoming().createdAt == request.time
@@ -756,12 +828,12 @@ service cloud.firestore {
     // 11. NUMBER EXPRESS Progress (Topic 3: The Great Number Express)
     match /numberExpressProgress/{progressId} {
       allow get: if isValidId(progressId)
-        && (isAdmin() || (isVerifiedEmail() && existing().userId == request.auth.uid));
+        && (isAdmin() || (isAuthenticatedAccount() && existing().userId == request.auth.uid));
 
       allow list: if isAdmin()
-        || (isVerifiedEmail() && resource.data.userId == request.auth.uid);
+        || (isAuthenticatedAccount() && resource.data.userId == request.auth.uid);
 
-      allow create: if isVerifiedEmail()
+      allow create: if isAuthenticatedAccount()
         && isValidId(progressId)
         && isValidNumberExpressProgress(incoming())
         && incoming().userId == request.auth.uid
@@ -770,8 +842,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && isActiveUserRecord(request.auth.uid);
 
-      allow update: if isSignedIn()
-        && isVerifiedEmail()
+      allow update: if isAuthenticatedAccount()
         && isValidId(progressId)
         && isValidNumberExpressProgress(incoming())
         && existing().userId == request.auth.uid
@@ -823,19 +894,19 @@ service cloud.firestore {
         );
 
       allow delete: if isValidId(progressId)
-        && isVerifiedEmail()
+        && isAuthenticatedAccount()
         && existing().userId == request.auth.uid;
     }
 
     // 12. NUMBER EXPRESS Completed Journey History (Immutable)
     match /numberExpressRuns/{runId} {
       allow get: if isValidId(runId)
-        && (isAdmin() || (isVerifiedEmail() && existing().userId == request.auth.uid));
+        && (isAdmin() || (isAuthenticatedAccount() && existing().userId == request.auth.uid));
 
       allow list: if isAdmin()
-        || (isVerifiedEmail() && resource.data.userId == request.auth.uid);
+        || (isAuthenticatedAccount() && resource.data.userId == request.auth.uid);
 
-      allow create: if isVerifiedEmail()
+      allow create: if isAuthenticatedAccount()
         && isValidId(runId)
         && isValidNumberExpressRun(incoming(), runId)
         && incoming().createdAt == request.time

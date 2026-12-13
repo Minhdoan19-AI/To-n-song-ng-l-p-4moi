@@ -92,10 +92,6 @@ export default function App() {
   const [authModalTab, setAuthModalTab] = useState<AuthModalTab>('login');
   const [authPromptNotice, setAuthPromptNotice] = useState('');
   const [pendingRouteAfterAuth, setPendingRouteAfterAuth] = useState<AppRoute | null>(null);
-  const [onboardingInfo, setOnboardingInfo] = useState<{
-    email: string;
-    displayName: string;
-  } | null>(null);
 
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
   const [topics, setTopics] = useState<TopicSummary[]>([]);
@@ -164,18 +160,17 @@ export default function App() {
       if (!active) return;
       if (!fbUser) {
         setUser(null);
-        setOnboardingInfo(null);
         setRoute('home');
         setAuthChecking(false);
         return;
       }
 
       try {
+        await api.waitForPendingRegistration();
         const profile = await api.getUserProfile(fbUser.uid);
         if (!active) return;
         if (profile) {
           setUser(profile);
-          setOnboardingInfo(null);
           audioManager.applyUserSettings({
             soundEffects: profile.soundEffects,
             bgMusic: profile.bgMusic,
@@ -195,11 +190,7 @@ export default function App() {
           }
         } else {
           setUser(null);
-          setOnboardingInfo({
-            email: fbUser.email || '',
-            displayName: fbUser.displayName || '',
-          });
-          setAuthModalOpen(true);
+          setRoute('home');
         }
       } catch {
         if (active) {
@@ -517,16 +508,13 @@ export default function App() {
         <AuthModal
           lang={lang}
           initialTab={authModalTab}
-          initialOnboarding={onboardingInfo}
           promptNotice={authPromptNotice}
           onClose={() => {
             setAuthModalOpen(false);
             setAuthPromptNotice('');
             setPendingRouteAfterAuth(null);
-            setOnboardingInfo(null);
           }}
           onAuthSuccess={(authedUser) => {
-            setOnboardingInfo(null);
             handleAuthSuccess(authedUser);
           }}
         />

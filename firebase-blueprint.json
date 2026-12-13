@@ -22,14 +22,19 @@
           "type": "string",
           "minLength": 3,
           "maxLength": 120,
-          "description": "User handle or email prefix."
+          "description": "Student username (5-20 chars) or admin handle."
+        },
+        "usernameNormalized": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 20,
+          "pattern": "^[a-z0-9_]{5,20}$",
+          "description": "Lowercase normalized student username for case-insensitive uniqueness."
         },
         "email": {
           "type": "string",
-          "format": "email",
-          "minLength": 5,
           "maxLength": 160,
-          "description": "Verified Google account email."
+          "description": "Verified Google account email for Admin, or empty string for username-based students."
         },
         "className": {
           "type": "string",
@@ -89,6 +94,36 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UsernameReservation": {
+      "title": "UsernameReservation",
+      "description": "Case-insensitive student username uniqueness reservation keyed by normalized lowercase username.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "usernameNormalized": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 20,
+          "pattern": "^[a-z0-9_]{5,20}$"
+        },
+        "usernameDisplay": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 20,
+          "pattern": "^[a-zA-Z0-9_]{5,20}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "usernameNormalized", "usernameDisplay", "createdAt"]
     },
     "LearningResult": {
       "title": "LearningResult",
@@ -926,6 +961,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "User profiles keyed by Firebase Auth UID."
+    },
+    "/usernames/{usernameKey}": {
+      "schema": { "$ref": "#/entities/UsernameReservation" },
+      "description": "Normalized lowercase student username reservations ensuring case-insensitive uniqueness."
     },
     "/learningResults/{resultId}": {
       "schema": { "$ref": "#/entities/LearningResult" },

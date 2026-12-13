@@ -1,4 +1,14 @@
-import { signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  deleteUser,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updatePassword,
+  type User,
+} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -12,6 +22,7 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   auth,
@@ -287,6 +298,7 @@ function mapUserDoc(uid: string, data: Record<string, any>): UserProfile {
     id: String(data.id || uid),
     fullName: String(data.fullName || 'Học sinh'),
     username: String(data.username || ''),
+    usernameNormalized: data.usernameNormalized ? String(data.usernameNormalized) : undefined,
     className: String(data.className || '4A'),
     role: data.role === 'admin' ? 'admin' : 'student',
     status: data.status === 'locked' ? 'locked' : 'active',
@@ -296,6 +308,30 @@ function mapUserDoc(uid: string, data: Record<string, any>): UserProfile {
     volume: Number.isFinite(Number(data.volume)) ? Number(data.volume) : 75,
     topic1Celebrated: Boolean(data.topic1Celebrated ?? false),
   };
+}
+
+const STUDENT_AUTH_DOMAIN = 'students.mathsworld.app';
+const STUDENT_USERNAME_REGEX = /^[a-zA-Z0-9_]{5,20}$/;
+let activeStudentRegistrationPromise: Promise<unknown> | null = null;
+
+export function validateStudentUsername(raw: string): {
+  display: string;
+  normalized: string;
+} {
+  const display = raw.trim();
+  if (!STUDENT_USERNAME_REGEX.test(display)) {
+    throw new Error(
+      'Tên đăng nhập phải dài 5–20 ký tự, chỉ gồm chữ không dấu (a–z, A–Z), số (0–9) hoặc dấu gạch dưới (_), không khoảng trắng.'
+    );
+  }
+  return {
+    display,
+    normalized: display.toLowerCase(),
+  };
+}
+
+function toStudentInternalEmail(usernameNormalized: string): string {
+  return `${usernameNormalized}@${STUDENT_AUTH_DOMAIN}`;
 }
 
 function mapGameProgressDoc(data: Record<string, any>): GameProgressRecord {
@@ -676,19 +712,223 @@ async function getUserProfileDoc(uid: string, forceRefresh = false): Promise<Use
 }
 
 export const api = {
-  // ==================== AUTHENTICATION (FIREBASE GOOGLE SIGN-IN) ====================
-  signInWithGooglePopup: async (): Promise<{
-    firebaseUser: User;
-    profile: UserProfile | null;
-    needsOnboarding: boolean;
-  }> => {
+  // ==================== AUTHENTICATION (STUDENT USERNAME+PASSWORD & ADMIN GOOGLE) ====================
+  waitForPendingRegistration: async (): Promise<void> => {
+    if (activeStudentRegistrationPromise) {
+      await activeStudentRegistrationPromise.catch(() => {});
+    }
+  },
+
+  registerStudentWithUsername: async (payload: {
+    fullName: string;
+    className: string;
+    username: string;
+    password: string;
+    confirmPassword: string;
+  }): Promise<UserProfile> => {
+    const fullName = payload.fullName.trim();
+    const className = payload.className.trim();
+    if (fullName.length < 2 || fullName.length > 80) {
+      throw new Error('Họ và tên học sinh phải từ 2 đến 80 ký tự.');
+    }
+    if (className.length < 1 || className.length > 24) {
+      throw new Error('Vui lòng nhập tên lớp học (ví dụ: 4A).');
+    }
+
+    const { display: usernameDisplay, normalized: usernameNormalized } = validateStudentUsername(
+      payload.username
+    );
+
+    if (payload.password.length < 8 || payload.password.length > 128) {
+      throw new Error('Mật khẩu phải có ít nhất 8 ký tự.');
+    }
+    if (payload.password !== payload.confirmPassword) {
+      throw new Error('Mật khẩu xác nhận không khớp. Vui lòng nhập lại cho giống nhau nhé!');
+    }
+
+    const run = (async (): Promise<UserProfile> => {
+      const internalEmail = toStudentInternalEmail(usernameNormalized);
+      let createdFbUser: User | null = null;
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, internalEmail, payload.password);
+        createdFbUser = cred.user;
+        const uid = cred.user.uid;
+
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'usernames', usernameNormalized), {
+          uid,
+          usernameNormalized,
+          usernameDisplay,
+          createdAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'users', uid), {
+          id: uid,
+          fullName,
+          username: usernameDisplay,
+          usernameNormalized,
+          email: '',
+          className,
+          role: 'student',
+          status: 'active',
+          soundEffects: true,
+          bgMusic: false,
+          volume: 75,
+          topic1Celebrated: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+
+        const created = await getUserProfileDoc(uid, true);
+        if (!created) {
+          throw new Error('Không thể khởi tạo hồ sơ học sinh.');
+        }
+        return created;
+      } catch (err: any) {
+        if (createdFbUser) {
+          try {
+            await deleteUser(createdFbUser);
+          } catch {
+            await signOut(auth).catch(() => {});
+          }
+        }
+        const code = err?.code || '';
+        if (code === 'auth/email-already-in-use') {
+          throw new Error('Tên đăng nhập này đã có bạn khác sử dụng. Hãy chọn tên khác nhé!');
+        }
+        if (code === 'auth/weak-password') {
+          throw new Error('Mật khẩu phải có ít nhất 8 ký tự.');
+        }
+        if (code === 'auth/operation-not-allowed') {
+          throw new Error(
+            'Firebase Console chưa bật phương thức đăng nhập Email/Password. Vui lòng liên hệ quản trị viên.'
+          );
+        }
+        if (code === 'auth/too-many-requests') {
+          throw new Error('Bạn thao tác quá nhanh. Vui lòng đợi một lát rồi thử lại nhé!');
+        }
+        throw err;
+      }
+    })();
+
+    activeStudentRegistrationPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (activeStudentRegistrationPromise === run) {
+        activeStudentRegistrationPromise = null;
+      }
+    }
+  },
+
+  loginStudentWithUsername: async (payload: {
+    username: string;
+    password: string;
+  }): Promise<UserProfile> => {
+    const rawUsername = payload.username.trim();
+    if (!rawUsername || !payload.password) {
+      throw new Error('Vui lòng nhập đầy đủ Tên đăng nhập và Mật khẩu.');
+    }
+    if (!STUDENT_USERNAME_REGEX.test(rawUsername)) {
+      throw new Error('Tên đăng nhập hoặc mật khẩu không đúng. Vui lòng kiểm tra lại nhé!');
+    }
+
+    const usernameNormalized = rawUsername.toLowerCase();
+    const internalEmail = toStudentInternalEmail(usernameNormalized);
+
+    try {
+      const cred = await signInWithEmailAndPassword(auth, internalEmail, payload.password);
+      const profile = await getUserProfileDoc(cred.user.uid, true);
+      if (!profile) {
+        await signOut(auth);
+        throw new Error('Không tìm thấy hồ sơ học sinh. Vui lòng liên hệ giáo viên.');
+      }
+      if (profile.status !== 'active') {
+        await signOut(auth);
+        throw new Error(
+          'Tài khoản này đang bị tạm khóa. Vui lòng liên hệ giáo viên hoặc quản trị viên.'
+        );
+      }
+      return profile;
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/user-not-found' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/invalid-email'
+      ) {
+        throw new Error('Tên đăng nhập hoặc mật khẩu không đúng. Vui lòng kiểm tra lại nhé!');
+      }
+      if (code === 'auth/user-disabled') {
+        throw new Error(
+          'Tài khoản này đang bị tạm khóa. Vui lòng liên hệ giáo viên hoặc quản trị viên.'
+        );
+      }
+      if (code === 'auth/too-many-requests') {
+        throw new Error(
+          'Bạn đã thử đăng nhập quá nhiều lần. Vui lòng đợi vài phút rồi thử lại nhé!'
+        );
+      }
+      if (code === 'auth/operation-not-allowed') {
+        throw new Error(
+          'Firebase Console chưa bật phương thức đăng nhập Email/Password. Vui lòng liên hệ quản trị viên.'
+        );
+      }
+      throw err;
+    }
+  },
+
+  changeStudentPassword: async (payload: {
+    currentPassword: string;
+    newPassword: string;
+    confirmPassword: string;
+  }): Promise<{ ok: true }> => {
+    const fbUser = auth.currentUser;
+    if (!fbUser || !fbUser.email || !fbUser.email.endsWith(`@${STUDENT_AUTH_DOMAIN}`)) {
+      throw new Error('Chỉ tài khoản học sinh mới hỗ trợ đổi mật khẩu trực tiếp tại đây.');
+    }
+    if (!payload.currentPassword) {
+      throw new Error('Vui lòng nhập mật khẩu hiện tại.');
+    }
+    if (payload.newPassword.length < 8 || payload.newPassword.length > 128) {
+      throw new Error('Mật khẩu mới phải có ít nhất 8 ký tự.');
+    }
+    if (payload.newPassword !== payload.confirmPassword) {
+      throw new Error('Mật khẩu xác nhận không khớp.');
+    }
+    try {
+      const cred = EmailAuthProvider.credential(fbUser.email, payload.currentPassword);
+      await reauthenticateWithCredential(fbUser, cred);
+      await updatePassword(fbUser, payload.newPassword);
+      return { ok: true };
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
+        throw new Error('Mật khẩu hiện tại không đúng.');
+      }
+      if (code === 'auth/weak-password') {
+        throw new Error('Mật khẩu mới phải có ít nhất 8 ký tự.');
+      }
+      throw err;
+    }
+  },
+
+  signInAdminWithGoogle: async (): Promise<UserProfile> => {
     const cred = await signInWithPopup(auth, googleProvider);
     const fbUser = cred.user;
     const email = (fbUser.email || '').trim().toLowerCase();
 
-    let profile = await getUserProfileDoc(fbUser.uid);
+    if (email !== DESIGNATED_ADMIN_EMAIL) {
+      await signOut(auth);
+      throw new Error(
+        `Chỉ tài khoản Google ${DESIGNATED_ADMIN_EMAIL} được phép đăng nhập Quản trị viên. Học sinh vui lòng đăng nhập bằng Tên đăng nhập và Mật khẩu.`
+      );
+    }
 
-    if (!profile && email === DESIGNATED_ADMIN_EMAIL) {
+    let profile = await getUserProfileDoc(fbUser.uid, true);
+
+    if (!profile) {
       const displayName = (fbUser.displayName || 'Quản trị viên').trim().slice(0, 80);
       const username = email.slice(0, 120);
       const payload = {
@@ -714,69 +954,14 @@ export const api = {
       }
     }
 
-    if (profile && profile.status !== 'active') {
+    if (profile.status !== 'active') {
       await signOut(auth);
       throw new Error(
-        'Tài khoản này đang bị tạm khóa. Vui lòng liên hệ giáo viên/quản trị viên. / Account is locked.'
+        'Tài khoản này đang bị tạm khóa. Vui lòng liên hệ giáo viên/quản trị viên.'
       );
     }
 
-    return {
-      firebaseUser: fbUser,
-      profile,
-      needsOnboarding: !profile,
-    };
-  },
-
-  completeStudentProfile: async (payload: {
-    fullName: string;
-    className: string;
-  }): Promise<UserProfile> => {
-    const fbUser = auth.currentUser;
-    if (!fbUser || !fbUser.email) {
-      throw new Error('Phiên đăng nhập Google không hợp lệ. Vui lòng thử lại.');
-    }
-
-    const fullName = payload.fullName.trim();
-    const className = payload.className.trim();
-    if (fullName.length < 2 || fullName.length > 80) {
-      throw new Error(
-        'Họ và tên học sinh phải từ 2 đến 80 ký tự. / Full name must be 2–80 characters.'
-      );
-    }
-    if (className.length < 1 || className.length > 24) {
-      throw new Error('Vui lòng nhập tên lớp học (ví dụ: 4A). / Please enter your class.');
-    }
-
-    const email = fbUser.email.trim().toLowerCase();
-    const isAdminUser = email === DESIGNATED_ADMIN_EMAIL;
-    const rawUsername = email.split('@')[0] || email;
-    const username = (rawUsername.length >= 3 ? rawUsername : email).slice(0, 120);
-
-    const docData = {
-      id: fbUser.uid,
-      fullName,
-      username,
-      email,
-      className: isAdminUser ? 'Admin' : className,
-      role: isAdminUser ? 'admin' : 'student',
-      status: 'active',
-      soundEffects: true,
-      bgMusic: false,
-      volume: 75,
-      topic1Celebrated: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-
-    try {
-      await setDoc(doc(db, 'users', fbUser.uid), docData);
-      const created = await getUserProfileDoc(fbUser.uid, true);
-      if (!created) throw new Error('Không thể tạo hồ sơ học sinh.');
-      return created;
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `users/${fbUser.uid}`);
-    }
+    return profile;
   },
 
   getUserProfile: async (uid: string): Promise<UserProfile | null> => {

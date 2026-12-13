@@ -1,5 +1,15 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { User, Award, History, Save, Eye, CheckCircle2 } from 'lucide-react';
+import {
+  User,
+  Award,
+  History,
+  Save,
+  Eye,
+  EyeOff,
+  CheckCircle2,
+  KeyRound,
+  AlertCircle,
+} from 'lucide-react';
 import { api } from '../services/api.ts';
 import { audioManager } from '../services/audioManager.ts';
 import type {
@@ -30,6 +40,15 @@ export function MyAccountPage({
   const [className, setClassName] = useState(user.className);
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState('');
+
+  // Password change state (student only)
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showPasswords, setShowPasswords] = useState(false);
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwMsg, setPwMsg] = useState('');
+  const [pwError, setPwError] = useState('');
 
   useEffect(() => {
     setFullName(user.fullName);
@@ -73,6 +92,30 @@ export function MyAccountPage({
       audioManager.play('incorrect');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleChangePassword = async (e: FormEvent) => {
+    e.preventDefault();
+    setPwMsg('');
+    setPwError('');
+    setPwSaving(true);
+    try {
+      await api.changeStudentPassword({
+        currentPassword,
+        newPassword,
+        confirmPassword: confirmNewPassword,
+      });
+      audioManager.play('correct');
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPwMsg(lang === 'vi' ? 'Đã đổi mật khẩu thành công!' : 'Password changed successfully!');
+    } catch (err: any) {
+      audioManager.play('incorrect');
+      setPwError(err?.message || (lang === 'vi' ? 'Không thể đổi mật khẩu.' : 'Password change failed.'));
+    } finally {
+      setPwSaving(false);
     }
   };
 
@@ -167,6 +210,97 @@ export function MyAccountPage({
               <span>{lang === 'vi' ? 'Lưu thay đổi' : 'Save Changes'}</span>
             </button>
           </form>
+
+          {user.role === 'student' && (
+            <form
+              onSubmit={handleChangePassword}
+              className="space-y-3 pt-4 border-t border-slate-100"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-sm font-bold text-slate-800 flex items-center gap-1.5">
+                  <KeyRound className="w-4 h-4 text-sky-600" />
+                  <span>{lang === 'vi' ? 'Đổi mật khẩu' : 'Change Password'}</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowPasswords((v) => !v)}
+                  className="text-xs font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {showPasswords ? (
+                    <>
+                      <EyeOff className="w-3.5 h-3.5" />
+                      <span>{lang === 'vi' ? 'Ẩn' : 'Hide'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>{lang === 'vi' ? 'Hiện' : 'Show'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  {lang === 'vi' ? 'Mật khẩu hiện tại' : 'Current Password'}
+                </label>
+                <input
+                  type={showPasswords ? 'text' : 'password'}
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  {lang === 'vi' ? 'Mật khẩu mới (tối thiểu 8 ký tự)' : 'New Password (min 8 chars)'}
+                </label>
+                <input
+                  type={showPasswords ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  maxLength={128}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  {lang === 'vi' ? 'Xác nhận mật khẩu mới' : 'Confirm New Password'}
+                </label>
+                <input
+                  type={showPasswords ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  maxLength={128}
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              {pwError && (
+                <div className="text-xs font-semibold text-rose-700 flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{pwError}</span>
+                </div>
+              )}
+              {pwMsg && (
+                <div className="text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{pwMsg}</span>
+                </div>
+              )}
+              <button
+                type="submit"
+                disabled={pwSaving}
+                className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>{lang === 'vi' ? 'Cập nhật mật khẩu' : 'Update Password'}</span>
+              </button>
+            </form>
+          )}
         </div>
 
         {/* Right Progress + SVG Bar Chart */}
