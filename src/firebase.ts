@@ -66,6 +66,27 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function toFriendlyErrorMessage(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: string };
+      if (parsed && typeof parsed.error === 'string') {
+        const lower = parsed.error.toLowerCase();
+        if (lower.includes('permission') || lower.includes('insufficient')) {
+          return fallback;
+        }
+      }
+      return fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  return trimmed;
+}
+
 async function testConnection(): Promise<void> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));

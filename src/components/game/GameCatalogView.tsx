@@ -12,6 +12,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import { api } from '../../services/api.ts';
+import { toFriendlyErrorMessage } from '../../firebase.ts';
 import { audioManager } from '../../services/audioManager.ts';
 import type { GameCatalogTopicItem, Language } from '../../types.ts';
 import { CartoonImage } from '../CartoonIllustrations.tsx';
@@ -39,12 +40,14 @@ export function GameCatalogView({
     try {
       const res = await api.getGameCatalog();
       setTopics(Array.isArray(res?.topics) ? res.topics : []);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setError(
-        err.message ||
-          (lang === 'vi'
-            ? 'Không thể tải danh mục trò chơi.'
-            : 'Unable to load the game catalog.')
+        toFriendlyErrorMessage(
+          err,
+          lang === 'vi'
+            ? 'Không thể tải danh mục trò chơi lúc này.'
+            : 'Unable to load the game catalog right now.'
+        )
       );
     } finally {
       setLoading(false);

@@ -91,6 +91,7 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<AuthModalTab>('login');
   const [authPromptNotice, setAuthPromptNotice] = useState('');
+  const [authInitialError, setAuthInitialError] = useState('');
   const [pendingRouteAfterAuth, setPendingRouteAfterAuth] = useState<AppRoute | null>(null);
 
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
@@ -132,6 +133,7 @@ export default function App() {
   const openAuthPrompt = (tab: AuthModalTab = 'login', notice = '', nextRoute: AppRoute | null = null) => {
     setAuthModalTab(tab);
     setAuthPromptNotice(notice);
+    setAuthInitialError('');
     setPendingRouteAfterAuth(nextRoute);
     setAuthModalOpen(true);
   };
@@ -156,6 +158,20 @@ export default function App() {
   // Firebase Auth Readiness Gate & Cloud Firestore Profile Restoration
   useEffect(() => {
     let active = true;
+
+    void api.completeAdminGoogleRedirect().then((res) => {
+      if (!active) return;
+      if (res.error) {
+        setAuthInitialError(res.error);
+        setAuthPromptNotice('');
+        setAuthModalTab('admin');
+        setAuthModalOpen(true);
+      } else if (res.profile) {
+        setAuthModalOpen(false);
+        setAuthInitialError('');
+      }
+    });
+
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (!active) return;
       if (!fbUser) {
@@ -166,7 +182,7 @@ export default function App() {
       }
 
       try {
-        await api.waitForPendingRegistration();
+        await api.waitForPendingAuthSync();
         const profile = await api.getUserProfile(fbUser.uid);
         if (!active) return;
         if (profile) {
@@ -279,6 +295,7 @@ export default function App() {
     setCelebrationState(null);
     setAuthModalOpen(false);
     setAuthPromptNotice('');
+    setAuthInitialError('');
 
     if (pendingRouteAfterAuth) {
       const target = pendingRouteAfterAuth;
@@ -509,9 +526,11 @@ export default function App() {
           lang={lang}
           initialTab={authModalTab}
           promptNotice={authPromptNotice}
+          initialError={authInitialError}
           onClose={() => {
             setAuthModalOpen(false);
             setAuthPromptNotice('');
+            setAuthInitialError('');
             setPendingRouteAfterAuth(null);
           }}
           onAuthSuccess={(authedUser) => {

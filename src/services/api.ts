@@ -2,9 +2,11 @@ import {
   createUserWithEmailAndPassword,
   deleteUser,
   EmailAuthProvider,
+  getRedirectResult,
   reauthenticateWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updatePassword,
   type User,
@@ -313,6 +315,103 @@ function mapUserDoc(uid: string, data: Record<string, any>): UserProfile {
 const STUDENT_AUTH_DOMAIN = 'students.mathsworld.app';
 const STUDENT_USERNAME_REGEX = /^[a-zA-Z0-9_]{5,20}$/;
 let activeStudentRegistrationPromise: Promise<unknown> | null = null;
+let activeAdminSignInPromise: Promise<unknown> | null = null;
+let adminRedirectPromise: Promise<{ profile: UserProfile | null; error: string | null }> | null =
+  null;
+
+function isInsideIframe(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function mapAdminGoogleAuthError(err: unknown): Error {
+  const code = (err as { code?: string })?.code || '';
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+
+  switch (code) {
+    case 'auth/unauthorized-domain':
+      return new Error(
+        `Tên miền hiện tại (${host || 'unknown'}) chưa được cấp phép đăng nhập Google trên Firebase. Quản trị viên hãy vào Firebase Console → Authentication → Settings → Authorized domains và thêm "${host}".`
+      );
+    case 'auth/popup-blocked':
+      return new Error(
+        'Trình duyệt đã chặn cửa sổ đăng nhập Google. Vui lòng bật Cho phép cửa sổ bật lên (Pop-ups) cho trang web này hoặc mở trang trong một tab trình duyệt độc lập rồi thử lại.'
+      );
+    case 'auth/popup-closed-by-user':
+      return new Error('Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất.');
+    case 'auth/cancelled-popup-request':
+      return new Error('Yêu cầu đăng nhập trước đó đã bị hủy do mở cửa sổ mới. Vui lòng thử lại.');
+    case 'auth/operation-not-allowed':
+      return new Error(
+        'Phương thức đăng nhập Google chưa được bật trong Firebase Authentication (Sign-in method).'
+      );
+    case 'auth/network-request-failed':
+      return new Error(
+        'Lỗi kết nối mạng khi xác thực Google. Vui lòng kiểm tra kết nối Internet và thử lại.'
+      );
+    case 'auth/user-disabled':
+      return new Error('Tài khoản Google này đã bị vô hiệu hóa trên Firebase.');
+    case 'auth/web-storage-unsupported':
+      return new Error(
+        'Trình duyệt đang chặn lưu trữ phiên đăng nhập (cookie/storage bên thứ ba). Hãy tắt chế độ ẩn danh hoặc cho phép cookie rồi thử lại.'
+      );
+    case 'auth/account-exists-with-different-credential':
+      return new Error('Email này đã tồn tại với phương thức đăng nhập khác trên Firebase.');
+    default:
+      return err instanceof Error ? err : new Error('Đăng nhập Google thất bại.');
+  }
+}
+
+async function ensureAdminGoogleProfile(fbUser: User): Promise<UserProfile> {
+  const email = (fbUser.email || '').trim().toLowerCase();
+
+  if (email !== DESIGNATED_ADMIN_EMAIL) {
+    await signOut(auth).catch(() => {});
+    throw new Error(
+      `Chỉ tài khoản Google ${DESIGNATED_ADMIN_EMAIL} được phép đăng nhập Quản trị viên. Học sinh vui lòng đăng nhập bằng Tên đăng nhập và Mật khẩu.`
+    );
+  }
+
+  let profile = await getUserProfileDoc(fbUser.uid, true);
+
+  if (!profile) {
+    const displayName = (fbUser.displayName || 'Quản trị viên').trim().slice(0, 80);
+    const username = email.slice(0, 120);
+    const payload = {
+      id: fbUser.uid,
+      fullName: displayName.length >= 2 ? displayName : 'Quản trị viên',
+      username,
+      email,
+      className: 'Admin',
+      role: 'admin',
+      status: 'active',
+      soundEffects: true,
+      bgMusic: false,
+      volume: 75,
+      topic1Celebrated: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      await setDoc(doc(db, 'users', fbUser.uid), payload);
+      profile = (await getUserProfileDoc(fbUser.uid, true))!;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${fbUser.uid}`);
+    }
+  }
+
+  if (profile.status !== 'active') {
+    await signOut(auth).catch(() => {});
+    throw new Error(
+      'Tài khoản này đang bị tạm khóa. Vui lòng liên hệ giáo viên/quản trị viên.'
+    );
+  }
+
+  return profile;
+}
 
 export function validateStudentUsername(raw: string): {
   display: string;
@@ -719,6 +818,16 @@ export const api = {
     }
   },
 
+  waitForPendingAuthSync: async (): Promise<void> => {
+    await Promise.all([
+      activeStudentRegistrationPromise
+        ? activeStudentRegistrationPromise.catch(() => {})
+        : Promise.resolve(),
+      activeAdminSignInPromise ? activeAdminSignInPromise.catch(() => {}) : Promise.resolve(),
+      adminRedirectPromise ? adminRedirectPromise.catch(() => {}) : Promise.resolve(),
+    ]);
+  },
+
   registerStudentWithUsername: async (payload: {
     fullName: string;
     className: string;
@@ -915,53 +1024,67 @@ export const api = {
   },
 
   signInAdminWithGoogle: async (): Promise<UserProfile> => {
-    const cred = await signInWithPopup(auth, googleProvider);
-    const fbUser = cred.user;
-    const email = (fbUser.email || '').trim().toLowerCase();
-
-    if (email !== DESIGNATED_ADMIN_EMAIL) {
-      await signOut(auth);
-      throw new Error(
-        `Chỉ tài khoản Google ${DESIGNATED_ADMIN_EMAIL} được phép đăng nhập Quản trị viên. Học sinh vui lòng đăng nhập bằng Tên đăng nhập và Mật khẩu.`
-      );
-    }
-
-    let profile = await getUserProfileDoc(fbUser.uid, true);
-
-    if (!profile) {
-      const displayName = (fbUser.displayName || 'Quản trị viên').trim().slice(0, 80);
-      const username = email.slice(0, 120);
-      const payload = {
-        id: fbUser.uid,
-        fullName: displayName.length >= 2 ? displayName : 'Quản trị viên',
-        username,
-        email,
-        className: 'Admin',
-        role: 'admin',
-        status: 'active',
-        soundEffects: true,
-        bgMusic: false,
-        volume: 75,
-        topic1Celebrated: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
+    const run = (async (): Promise<UserProfile> => {
       try {
-        await setDoc(doc(db, 'users', fbUser.uid), payload);
-        profile = (await getUserProfileDoc(fbUser.uid, true))!;
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `users/${fbUser.uid}`);
+        const cred = await signInWithPopup(auth, googleProvider);
+        return await ensureAdminGoogleProfile(cred.user);
+      } catch (err: any) {
+        const code = err?.code || '';
+        if (
+          (code === 'auth/popup-blocked' || code === 'auth/cancelled-popup-request') &&
+          !isInsideIframe()
+        ) {
+          try {
+            await signInWithRedirect(auth, googleProvider);
+            return await new Promise<UserProfile>((_resolve, reject) => {
+              window.setTimeout(() => {
+                reject(mapAdminGoogleAuthError(err));
+              }, 4000);
+            });
+          } catch (redirectErr) {
+            throw mapAdminGoogleAuthError(redirectErr);
+          }
+        }
+        throw mapAdminGoogleAuthError(err);
+      }
+    })();
+
+    activeAdminSignInPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (activeAdminSignInPromise === run) {
+        activeAdminSignInPromise = null;
       }
     }
+  },
 
-    if (profile.status !== 'active') {
-      await signOut(auth);
-      throw new Error(
-        'Tài khoản này đang bị tạm khóa. Vui lòng liên hệ giáo viên/quản trị viên.'
-      );
+  completeAdminGoogleRedirect: async (): Promise<{
+    profile: UserProfile | null;
+    error: string | null;
+  }> => {
+    if (adminRedirectPromise) {
+      return adminRedirectPromise;
     }
 
-    return profile;
+    const task = (async (): Promise<{ profile: UserProfile | null; error: string | null }> => {
+      try {
+        const result = await getRedirectResult(auth);
+        if (!result || !result.user) {
+          return { profile: null, error: null };
+        }
+        const profile = await ensureAdminGoogleProfile(result.user);
+        return { profile, error: null };
+      } catch (err) {
+        return {
+          profile: null,
+          error: mapAdminGoogleAuthError(err).message,
+        };
+      }
+    })();
+
+    adminRedirectPromise = task;
+    return task;
   },
 
   getUserProfile: async (uid: string): Promise<UserProfile | null> => {
@@ -1342,17 +1465,21 @@ export const api = {
     const path = `lessonDrafts/${draftId}`;
 
     const cleanIndex = Math.max(0, Math.min(30, Math.round(Number(payload.currentIndex || 0))));
-    const cleanAnswers =
+    const rawAnswers =
       payload.answers && typeof payload.answers === 'object' ? payload.answers : {};
+    const cleanAnswers = Object.fromEntries(Object.entries(rawAnswers).slice(0, 30));
     const cleanFlagged = Array.isArray(payload.flagged)
       ? payload.flagged.slice(0, 30).map(String)
       : [];
+    const cleanStartedAt =
+      String(payload.startedAt || new Date().toISOString()).slice(0, 64) ||
+      new Date().toISOString();
 
     draftContentCache.set(draftId, {
       currentIndex: cleanIndex,
       answers: cleanAnswers,
       flagged: cleanFlagged,
-      startedAt: payload.startedAt || new Date().toISOString(),
+      startedAt: cleanStartedAt,
       updatedAt: new Date().toISOString(),
     });
     const cachedLessonSet = draftLessonIdsCache.get(uid);
@@ -1379,7 +1506,7 @@ export const api = {
           currentIndex: cleanIndex,
           answers: cleanAnswers,
           flagged: cleanFlagged,
-          startedAt: payload.startedAt || new Date().toISOString(),
+          startedAt: cleanStartedAt,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -1475,13 +1602,16 @@ export const api = {
       learningResultsCache.set(uid, [resultRecord, ...existingList]);
     }
 
-    // Clear draft cache & Firestore draft in background
+    // Clear draft cache & Firestore draft in background (only delete if draft exists)
     const draftId = `${uid}_${lessonId}`;
+    const hadDraft = draftExistsSet.has(draftId);
     draftExistsSet.delete(draftId);
     draftContentCache.set(draftId, null);
     const cachedLessonSet = draftLessonIdsCache.get(uid);
     if (cachedLessonSet) cachedLessonSet.delete(lessonId);
-    void deleteDoc(doc(db, 'lessonDrafts', draftId)).catch(() => {});
+    if (hadDraft) {
+      void deleteDoc(doc(db, 'lessonDrafts', draftId)).catch(() => {});
+    }
 
     // Check Topic 1 completion celebration (hits caches cleanly)
     let justCompletedTopic = false;
@@ -2953,7 +3083,10 @@ export const api = {
       }
     }
 
-    const safeElapsed = Math.max(0, Math.min(86400, Math.round(elapsedSeconds)));
+    const safeElapsed = Math.max(
+      currentProgress.elapsedSeconds || 0,
+      Math.min(86400, Math.round(elapsedSeconds))
+    );
     const res = await request<{
       isCorrect: boolean;
       pointsEarned: number;
@@ -3060,7 +3193,7 @@ export const api = {
 
     const safeElapsed =
       typeof elapsedSeconds === 'number'
-        ? Math.max(0, Math.min(86400, Math.round(elapsedSeconds)))
+        ? Math.max(current.elapsedSeconds, Math.min(86400, Math.round(elapsedSeconds)))
         : current.elapsedSeconds;
 
     if (current.currentStage === stage && safeElapsed === current.elapsedSeconds) {

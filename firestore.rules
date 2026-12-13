@@ -514,7 +514,7 @@ service cloud.firestore {
     // 1b. Username Uniqueness Reservations (Atomic Case-Insensitive Guard)
     match /usernames/{usernameKey} {
       allow get: if isValidUsernameKey(usernameKey)
-        && (isAdmin() || (isAuthenticatedAccount() && existing().uid == request.auth.uid));
+        && (isAdmin() || (isAuthenticatedAccount() && resource != null && existing().uid == request.auth.uid));
       allow list: if isAdmin();
 
       allow create: if isAuthenticatedAccount()
@@ -531,7 +531,7 @@ service cloud.firestore {
     // 2. Learning Results (Immutable history, owner-scoped reads/lists)
     match /learningResults/{resultId} {
       allow get: if isValidId(resultId)
-        && (isAdmin() || (isAuthenticatedAccount() && existing().userId == request.auth.uid));
+        && (isAdmin() || (isAuthenticatedAccount() && resource != null && existing().userId == request.auth.uid));
 
       allow list: if isAdmin()
         || (isAuthenticatedAccount() && resource.data.userId == request.auth.uid);
@@ -549,7 +549,16 @@ service cloud.firestore {
     // 3. Lesson Drafts (Per-user in-progress quiz state)
     match /lessonDrafts/{draftId} {
       allow get: if isValidId(draftId)
-        && (isAdmin() || (isAuthenticatedAccount() && existing().userId == request.auth.uid));
+        && (
+          isAdmin()
+          || (
+            isAuthenticatedAccount()
+            && (
+              (resource == null && draftId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$'))
+              || (resource != null && existing().userId == request.auth.uid)
+            )
+          )
+        );
 
       allow list: if isAdmin()
         || (isAuthenticatedAccount() && resource.data.userId == request.auth.uid);
@@ -577,13 +586,25 @@ service cloud.firestore {
 
       allow delete: if isValidId(draftId)
         && isAuthenticatedAccount()
-        && existing().userId == request.auth.uid;
+        && (
+          (resource == null && draftId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$'))
+          || (resource != null && existing().userId == request.auth.uid)
+        );
     }
 
     // 4. Game Progress (Topic 1: The City of Numbers)
     match /gameProgress/{progressId} {
       allow get: if isValidId(progressId)
-        && (isAdmin() || (isAuthenticatedAccount() && existing().userId == request.auth.uid));
+        && (
+          isAdmin()
+          || (
+            isAuthenticatedAccount()
+            && (
+              (resource == null && progressId == request.auth.uid + '_city-of-numbers-topic-1')
+              || (resource != null && existing().userId == request.auth.uid)
+            )
+          )
+        );
 
       allow list: if isAdmin()
         || (isAuthenticatedAccount() && resource.data.userId == request.auth.uid);
@@ -628,7 +649,10 @@ service cloud.firestore {
 
       allow delete: if isValidId(progressId)
         && isAuthenticatedAccount()
-        && existing().userId == request.auth.uid;
+        && (
+          (resource == null && progressId == request.auth.uid + '_city-of-numbers-topic-1')
+          || (resource != null && existing().userId == request.auth.uid)
+        );
     }
 
     // 5. Public Non-PII Site Settings (/siteSettings/main)
@@ -736,7 +760,16 @@ service cloud.firestore {
     // 9. ROBOANGLE Progress (Topic 2: The Robot Engineering Lab)
     match /roboangleProgress/{progressId} {
       allow get: if isValidId(progressId)
-        && (isAdmin() || (isAuthenticatedAccount() && existing().userId == request.auth.uid));
+        && (
+          isAdmin()
+          || (
+            isAuthenticatedAccount()
+            && (
+              (resource == null && progressId == request.auth.uid + '_roboangle-topic-2')
+              || (resource != null && existing().userId == request.auth.uid)
+            )
+          )
+        );
 
       allow list: if isAdmin()
         || (isAuthenticatedAccount() && resource.data.userId == request.auth.uid);
@@ -804,13 +837,14 @@ service cloud.firestore {
 
       allow delete: if isValidId(progressId)
         && isAuthenticatedAccount()
+        && resource != null
         && existing().userId == request.auth.uid;
     }
 
     // 10. ROBOANGLE Completed Run History (Immutable)
     match /roboangleRuns/{runId} {
       allow get: if isValidId(runId)
-        && (isAdmin() || (isAuthenticatedAccount() && existing().userId == request.auth.uid));
+        && (isAdmin() || (isAuthenticatedAccount() && resource != null && existing().userId == request.auth.uid));
 
       allow list: if isAdmin()
         || (isAuthenticatedAccount() && resource.data.userId == request.auth.uid);
@@ -828,7 +862,16 @@ service cloud.firestore {
     // 11. NUMBER EXPRESS Progress (Topic 3: The Great Number Express)
     match /numberExpressProgress/{progressId} {
       allow get: if isValidId(progressId)
-        && (isAdmin() || (isAuthenticatedAccount() && existing().userId == request.auth.uid));
+        && (
+          isAdmin()
+          || (
+            isAuthenticatedAccount()
+            && (
+              (resource == null && progressId == request.auth.uid + '_number-express-topic-3')
+              || (resource != null && existing().userId == request.auth.uid)
+            )
+          )
+        );
 
       allow list: if isAdmin()
         || (isAuthenticatedAccount() && resource.data.userId == request.auth.uid);
@@ -895,13 +938,14 @@ service cloud.firestore {
 
       allow delete: if isValidId(progressId)
         && isAuthenticatedAccount()
+        && resource != null
         && existing().userId == request.auth.uid;
     }
 
     // 12. NUMBER EXPRESS Completed Journey History (Immutable)
     match /numberExpressRuns/{runId} {
       allow get: if isValidId(runId)
-        && (isAdmin() || (isAuthenticatedAccount() && existing().userId == request.auth.uid));
+        && (isAdmin() || (isAuthenticatedAccount() && resource != null && existing().userId == request.auth.uid));
 
       allow list: if isAdmin()
         || (isAuthenticatedAccount() && resource.data.userId == request.auth.uid);

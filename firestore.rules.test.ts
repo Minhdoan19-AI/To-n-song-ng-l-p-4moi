@@ -228,5 +228,23 @@ export const DIRTY_DOZEN_TESTS: SecurityTestCase[] = [
     payload: { heroTitle: 'HACKED' },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 20,
+    name: 'Foreign Student Draft Get Probe (Non-Existent or Existing)',
+    collection: 'lessonDrafts',
+    operation: 'get',
+    actor: { uid: 'stu1', email: 'minhan04@students.mathsworld.app', email_verified: false },
+    path: '/lessonDrafts/stu2_lesson-2-1',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 21,
+    name: 'Foreign Student Game Progress Get Probe',
+    collection: 'roboangleProgress',
+    operation: 'get',
+    actor: { uid: 'stu1', email: 'minhan04@students.mathsworld.app', email_verified: false },
+    path: '/roboangleProgress/stu2_roboangle-topic-2',
+    expected: 'PERMISSION_DENIED',
+  },
 ];
 

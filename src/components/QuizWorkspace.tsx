@@ -13,6 +13,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { api } from '../services/api.ts';
+import { toFriendlyErrorMessage } from '../firebase.ts';
 import { audioManager } from '../services/audioManager.ts';
 import { prefetchQuestionAudioQueue } from '../services/ttsService.ts';
 import type {
@@ -138,9 +139,16 @@ export function QuizWorkspace({
         }
         loadedDraftRef.current = true;
       })
-      .catch((err: any) => {
+      .catch((err: unknown) => {
         if (!active) return;
-        setErrorMsg(err.message || 'Không thể tải bài học');
+        setErrorMsg(
+          toFriendlyErrorMessage(
+            err,
+            lang === 'vi'
+              ? 'Không thể tải dữ liệu bài học lúc này. Vui lòng thử lại nhé!'
+              : 'Unable to load this lesson right now. Please try again!'
+          )
+        );
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -241,9 +249,16 @@ export function QuizWorkspace({
     try {
       const payload = await api.submitLesson(lessonId, { answers, startedAt });
       onSubmitted(payload);
-    } catch (err: any) {
+    } catch (err: unknown) {
       audioManager.play('incorrect');
-      setErrorMsg(err.message || 'Nộp bài thất bại');
+      setErrorMsg(
+        toFriendlyErrorMessage(
+          err,
+          lang === 'vi'
+            ? 'Chưa thể nộp bài lúc này. Vui lòng kiểm tra kết nối và thử lại nhé!'
+            : 'Unable to submit your answers right now. Please check your connection and try again!'
+        )
+      );
     } finally {
       setSubmitting(false);
       setShowSubmitConfirm(false);

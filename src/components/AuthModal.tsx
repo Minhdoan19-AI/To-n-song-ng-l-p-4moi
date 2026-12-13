@@ -23,6 +23,7 @@ interface AuthModalProps {
   lang: Language;
   initialTab?: AuthModalTab;
   promptNotice?: string;
+  initialError?: string;
   onClose: () => void;
   onAuthSuccess: (user: UserProfile) => void;
 }
@@ -31,12 +32,13 @@ export function AuthModal({
   lang,
   initialTab = 'login',
   promptNotice = '',
+  initialError = '',
   onClose,
   onAuthSuccess,
 }: AuthModalProps) {
   const [tab, setTab] = useState<AuthModalTab>(initialTab);
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState(initialError);
   const [showForgotHelp, setShowForgotHelp] = useState(false);
 
   // Student Login form state
@@ -55,9 +57,9 @@ export function AuthModal({
 
   useEffect(() => {
     setTab(initialTab);
-    setErrorMsg('');
+    setErrorMsg(initialError || '');
     setShowForgotHelp(false);
-  }, [initialTab]);
+  }, [initialTab, initialError]);
 
   const switchTab = (next: AuthModalTab) => {
     audioManager.play('click');
@@ -153,19 +155,10 @@ export function AuthModal({
       onAuthSuccess(profile);
     } catch (err: any) {
       audioManager.play('incorrect');
-      const code = err?.code || '';
-      if (code === 'auth/popup-closed-by-user') {
-        setErrorMsg(
-          lang === 'vi'
-            ? 'Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất.'
-            : 'Google sign-in popup was closed before completing.'
-        );
-      } else {
-        setErrorMsg(
-          err?.message ||
-            (lang === 'vi' ? 'Đăng nhập Google thất bại' : 'Google sign-in failed')
-        );
-      }
+      setErrorMsg(
+        err?.message ||
+          (lang === 'vi' ? 'Đăng nhập Google thất bại' : 'Google sign-in failed')
+      );
     } finally {
       setLoading(false);
     }
@@ -598,6 +591,12 @@ export function AuthModal({
                   : 'Admin Google Sign-In'}
               </span>
             </button>
+
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              {lang === 'vi'
+                ? 'Mẹo: Nếu đăng nhập trên máy khác bị trình duyệt chặn cửa sổ bật lên, hệ thống sẽ tự chuyển hướng (ở tab độc lập) hoặc bạn hãy bật Cho phép Pop-up cho trang web.'
+                : 'Tip: If your browser blocks pop-ups on another device, allow pop-ups for this site or open the app in a standalone tab.'}
+            </p>
           </div>
         )}
       </div>
